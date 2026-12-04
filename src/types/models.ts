@@ -68,10 +68,17 @@ export interface EventRow {
 export interface RoomRow {
   id: string;
   name: string;
-  members?: number;
+  description?: string | null;
+  topic?: string | null;
+  /** Invite-only rooms are readable only by their creator and members (phase 3 privacy policies). */
+  invite_only?: boolean | null;
+  is_active?: boolean | null;
   active?: boolean;
-  is_active?: boolean;
+  created_by?: string | null;
+  created_at?: string;
   icon?: unknown;
+  /** Member count for demo/sample rooms; real rooms use the memberCounts map. */
+  members?: number;
 }
 
 export interface MessageRow {
