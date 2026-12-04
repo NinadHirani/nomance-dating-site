@@ -63,6 +63,22 @@ export default function NotificationsPage() {
           toast.info(payload.new.title as string);
         }
       )
+      .on(
+        "postgres_changes",
+        {
+          event: "UPDATE",
+          schema: "public",
+          table: "notifications",
+          filter: `user_id=eq.${user.id}`,
+        },
+        (payload) => {
+          // Read-state sync: another tab marking read reflects here.
+          const updated = payload.new as Notification;
+          setNotifications((prev) =>
+            prev.map((n) => (n.id === updated.id ? { ...n, read_at: updated.read_at } : n))
+          );
+        }
+      )
       .subscribe();
 
     return () => {
@@ -121,6 +137,9 @@ export default function NotificationsPage() {
         return;
       }
 
+      // Demo isolation (Phase 2): authenticated users get REAL notifications
+      // with a real empty state; the demo samples are never substituted for
+      // them, on empty or on error.
       const { data, error } = await supabase
         .from("notifications")
         .select("*")
@@ -128,33 +147,48 @@ export default function NotificationsPage() {
         .order("created_at", { ascending: false })
         .limit(50);
 
-      if (error || !data || data.length === 0) {
-        setNotifications(SAMPLE_NOTIFS);
+      if (error) {
+        console.warn("Notifications fetch failed:", error);
+        setNotifications([]);
       } else {
-        setNotifications(data);
+        setNotifications(data || []);
       }
     } catch (error: unknown) {
-      console.warn("Notifications fallback:", error);
-      setNotifications(SAMPLE_NOTIFS);
+      console.warn("Notifications fetch failed:", error);
+      setNotifications([]);
     } finally {
       setLoading(false);
     }
   };
 
   const markAsRead = async (notificationId: string) => {
-    setNotifications((prev) =>
-      prev.map((n) =>
-        n.id === notificationId ? { ...n, read_at: new Date().toISOString() } : n
-      )
-    );
-
     if (user && !isDemoContext(user)) {
+      const readAt = new Date().toISOString();
+      setNotifications((prev) =>
+        prev.map((n) => (n.id === notificationId ? { ...n, read_at: readAt } : n))
+      );
+
       try {
-        await supabase
+        const { error } = await supabase
           .from("notifications")
-          .update({ read_at: new Date().toISOString() })
-          .eq("id", notificationId);
-      } catch (error: unknown) {}
+          .update({ read_at: readAt })
+          .eq("id", notificationId)
+          .eq("user_id", user.id);
+        if (error) throw error;
+      } catch (error: unknown) {
+        // Honest read state: revert the optimistic mark on failure.
+        console.warn("Mark-as-read failed:", error);
+        setNotifications((prev) =>
+          prev.map((n) => (n.id === notificationId ? { ...n, read_at: null } : n))
+        );
+        toast.error("Could not mark as read. Please try again.");
+      }
+    } else {
+      setNotifications((prev) =>
+        prev.map((n) =>
+          n.id === notificationId ? { ...n, read_at: new Date().toISOString() } : n
+        )
+      );
     }
   };
 
@@ -164,20 +198,35 @@ export default function NotificationsPage() {
       toast.info("All caught up!");
       return;
     }
+    const unreadIds = new Set(unread.map((n) => n.id));
 
-    setNotifications((prev) =>
-      prev.map((n) => ({ ...n, read_at: new Date().toISOString() }))
-    );
-    toast.success("All notifications marked as read");
-
+    const readAt = new Date().toISOString();
     if (user && !isDemoContext(user)) {
+      setNotifications((prev) =>
+        prev.map((n) => ({ ...n, read_at: readAt }))
+      );
+
       try {
-        await supabase
+        const { error } = await supabase
           .from("notifications")
-          .update({ read_at: new Date().toISOString() })
+          .update({ read_at: readAt })
           .eq("user_id", user.id)
           .is("read_at", null);
-      } catch (error: unknown) {}
+        if (error) throw error;
+        toast.success("All notifications marked as read");
+      } catch (error: unknown) {
+        // Honest read state: revert the optimistic mark on failure.
+        console.warn("Mark-all-as-read failed:", error);
+        setNotifications((prev) =>
+          prev.map((n) => (unreadIds.has(n.id) ? { ...n, read_at: null } : n))
+        );
+        toast.error("Could not mark all as read. Please try again.");
+      }
+    } else {
+      setNotifications((prev) =>
+        prev.map((n) => ({ ...n, read_at: readAt }))
+      );
+      toast.success("All notifications marked as read");
     }
   };
 
