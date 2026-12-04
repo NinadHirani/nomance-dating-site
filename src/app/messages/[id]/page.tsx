@@ -4,6 +4,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import type { MatchRow, MessageRow, ProfileRow } from "@/types/models";
 import { useState, useEffect, use, useRef, useCallback } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { sanitizeMessageContent } from "@/lib/message-sanitizer";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { DEMO_MATCHES } from "@/lib/demo-data";
 import { Navbar } from "@/components/navbar";
@@ -367,10 +368,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
     if (!newMessage.trim() || !user) return;
 
     // Strip control characters and cap length before anything is sent anywhere.
-    const messageContent = newMessage
-      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
-      .trim()
-      .slice(0, 4000);
+    const messageContent = sanitizeMessageContent(newMessage);
     if (!messageContent) return;
     setNewMessage("");
     setIsTyping(false);
