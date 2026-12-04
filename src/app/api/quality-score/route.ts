@@ -126,7 +126,7 @@ export async function POST(request: NextRequest) {
     // batch recalculation is a server-side job, not a client endpoint.
     const auth = await requireUser(request);
     if ("response" in auth) return auth.response;
-    const limited = enforceRateLimit(request, "quality-score", 5, 60000, auth.context.userId);
+    const limited = await enforceRateLimit(request, "quality-score", 5, 60000, auth.context.userId);
     if (limited) return limited;
 
     const body = await request.json().catch(() => ({}));

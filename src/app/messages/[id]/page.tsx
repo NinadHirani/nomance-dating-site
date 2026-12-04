@@ -5,6 +5,12 @@ import type { MatchRow, MessageRow, ProfileRow } from "@/types/models";
 import { useState, useEffect, use, useRef, useCallback } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { sanitizeMessageContent } from "@/lib/message-sanitizer";
+import {
+  buildOptimisticMessage,
+  applySendSuccess,
+  markSendFailed,
+  dedupeRealtimeEcho,
+} from "@/lib/message-state";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { DEMO_MATCHES } from "@/lib/demo-data";
 import { Navbar } from "@/components/navbar";
@@ -198,22 +204,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           console.log("New message received via realtime:", payload.new);
           if (!mounted) return;
           const incoming = payload.new as MessageRow;
-          setMessages(prev => {
-            if (prev.some(m => m.id === incoming.id)) return prev;
-            // If one of our own still-pending optimistic rows matches this server row
-            // (same sender and content), replace it instead of appending, so the
-            // message never shows twice when the realtime echo races the insert
-            // response.
-            const pendingIdx = prev.findIndex(
-              m => m._optimistic && m.sender_id === incoming.sender_id && m.content === incoming.content
-            );
-            if (pendingIdx >= 0) {
-              const next = [...prev];
-              next[pendingIdx] = incoming;
-              return next;
-            }
-            return [...prev, incoming];
-          });
+          setMessages(prev => dedupeRealtimeEcho(prev, incoming));
 
           if (payload.new.sender_id !== currentUserId) {
             await supabase
@@ -328,15 +319,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
   // retried by tapping it.
   const sendLive = useCallback(async (content: string) => {
     if (!user || !isSupabaseConfigured()) return;
-    const optimisticMessage: MessageRow = {
-      id: `msg-${Date.now()}`,
-      match_id: matchId,
-      sender_id: user.id,
-      content,
-      created_at: new Date().toISOString(),
-      seen_at: null,
-      _optimistic: true,
-    };
+    const optimisticMessage = buildOptimisticMessage(matchId, user.id, content);
     setMessages(prev => [...prev, optimisticMessage]);
 
     try {
@@ -349,11 +332,11 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
       if (error) throw error;
 
       if (data) {
-        setMessages(prev => prev.map(m => m.id === optimisticMessage.id ? data : m));
+        setMessages(prev => applySendSuccess(prev, optimisticMessage.id, data as MessageRow));
       }
     } catch (err) {
       console.error("Message send error:", err);
-      setMessages(prev => prev.map(m => m.id === optimisticMessage.id ? { ...m, _failed: true } : m));
+      setMessages(prev => markSendFailed(prev, optimisticMessage.id));
       toast.error("Message failed to send. Tap it to retry.");
     }
   }, [user, matchId]);

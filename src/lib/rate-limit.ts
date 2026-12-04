@@ -9,10 +9,16 @@
 // Redis, a Supabase table with an atomic upsert, etc.) and register it with
 // setRateLimitStore(); the swap point already exists.
 
+export interface RateLimitWindow {
+  count: number;
+  resetAt: number;
+}
+
 export interface RateLimitStore {
   // Records one hit for key and returns the running count and window expiry.
-  // Implementations must be atomic per key.
-  increment(key: string, windowMs: number, now: number): { count: number; resetAt: number };
+  // Implementations must be atomic per key. May be async (a shared store
+  // round-trips to its backend); the in-memory default stays synchronous.
+  increment(key: string, windowMs: number, now: number): Promise<RateLimitWindow> | RateLimitWindow;
 }
 
 // Default store: per-instance memory. See the limitation note above.
@@ -52,18 +58,24 @@ export interface RateLimitResult {
   resetInMs: number;
 }
 
-export function rateLimit(
+export async function rateLimit(
   key: string,
   limit: number,
   windowMs: number,
   now: number = Date.now()
-): RateLimitResult {
-  const window = store.increment(key, windowMs, now);
+): Promise<RateLimitResult> {
+  const window = await store.increment(key, windowMs, now);
   return {
     ok: window.count <= limit,
     remaining: Math.max(0, limit - window.count),
     resetInMs: Math.max(0, window.resetAt - now),
   };
+}
+
+// Test hook: restore a fresh in-memory store after a test swapped in a
+// shared-store implementation. Not for production use.
+export function resetRateLimitStoreForTests(): void {
+  store = new InMemoryRateLimitStore();
 }
 
 // Opportunistic cleanup so the in-memory map does not grow without bound.

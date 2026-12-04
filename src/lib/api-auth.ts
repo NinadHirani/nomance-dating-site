@@ -1,6 +1,11 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { clientIdentifier, rateLimit, sweepRateLimits } from "./rate-limit";
+import { initSharedRateLimitStore } from "./rate-limit-supabase";
+
+// Opt-in shared rate-limit store (phase 7): a no-op unless the owner has run
+// migration/phase7-rate-limit-store.sql AND set RATE_LIMIT_STORE=supabase.
+initSharedRateLimitStore();
 
 // Phase 4 (D8): shared auth + rate limiting for the API routes.
 export function getSupabaseAdmin(): SupabaseClient | null {
@@ -37,16 +42,16 @@ export async function requireUser(
 
 // Rate limit by authenticated user id first, falling back to client IP for
 // unauthenticated calls. Returns a 429 response the route must return as-is.
-export function enforceRateLimit(
+export async function enforceRateLimit(
   request: NextRequest,
   routeName: string,
   limit: number,
   windowMs: number,
   userId?: string
-): NextResponse | null {
+): Promise<NextResponse | null> {
   sweepRateLimits();
   const identity = userId ?? clientIdentifier(request);
-  const result = rateLimit(`${routeName}:${identity}`, limit, windowMs);
+  const result = await rateLimit(`${routeName}:${identity}`, limit, windowMs);
   if (!result.ok) {
     return NextResponse.json(
       { error: "Too many requests. Please slow down." },

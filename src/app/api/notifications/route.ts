@@ -15,7 +15,7 @@ export async function GET(request: NextRequest) {
     // everything else goes through requireUser (503 without admin config,
     // 401 without a valid session).
     if (resolveApiRouteMode(request, Boolean(getSupabaseAdmin())).kind === "guest") {
-      const limited = enforceRateLimit(request, "notifications-demo-get", 30, 60000);
+      const limited = await enforceRateLimit(request, "notifications-demo-get", 30, 60000);
       if (limited) return limited;
       return NextResponse.json({
         notifications: [
@@ -48,7 +48,7 @@ export async function GET(request: NextRequest) {
     if ("response" in auth) return auth.response;
     const { supabaseAdmin: db, userId } = auth.context;
 
-    const limited = enforceRateLimit(request, "notifications", 60, 60000, userId);
+    const limited = await enforceRateLimit(request, "notifications", 60, 60000, userId);
     if (limited) return limited;
 
     const { data, error } = await db
@@ -84,7 +84,7 @@ export async function POST(request: NextRequest) {
   try {
     // Demo branch requires the EXPLICIT guest cookie and is IP rate limited.
     if (resolveApiRouteMode(request, Boolean(getSupabaseAdmin())).kind === "guest") {
-      const limited = enforceRateLimit(request, "notifications-demo-post", 10, 60000);
+      const limited = await enforceRateLimit(request, "notifications-demo-post", 10, 60000);
       if (limited) return limited;
       const body = await request.json();
       const { user_id, type, title } = body;
@@ -114,7 +114,7 @@ export async function POST(request: NextRequest) {
     if (user_id !== userId) {
       return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
-    const limited = enforceRateLimit(request, "notifications-post", 10, 60000, userId);
+    const limited = await enforceRateLimit(request, "notifications-post", 10, 60000, userId);
     if (limited) return limited;
 
     const { data, error } = await db
@@ -146,7 +146,7 @@ export async function PATCH(request: NextRequest) {
   try {
     // Demo branch requires the EXPLICIT guest cookie and is IP rate limited.
     if (resolveApiRouteMode(request, Boolean(getSupabaseAdmin())).kind === "guest") {
-      const limited = enforceRateLimit(request, "notifications-demo-patch", 30, 60000);
+      const limited = await enforceRateLimit(request, "notifications-demo-patch", 30, 60000);
       if (limited) return limited;
       return NextResponse.json({ success: true, message: "Marked as read (demo mode)" });
     }
@@ -158,7 +158,7 @@ export async function PATCH(request: NextRequest) {
     const body = await request.json();
     const { notification_ids, mark_all } = body;
 
-    const limited = enforceRateLimit(request, "notifications-patch", 60, 60000, userId);
+    const limited = await enforceRateLimit(request, "notifications-patch", 60, 60000, userId);
     if (limited) return limited;
 
     if (mark_all) {

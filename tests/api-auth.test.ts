@@ -104,13 +104,13 @@ describe("clientIdentifier (IP trust model)", () => {
     }
   });
 
-  it("rotation cannot evade the limit: spoofed headers share one bucket", () => {
+  it("rotation cannot evade the limit: spoofed headers share one bucket", async () => {
     sweepRateLimits();
-    const r1 = enforceRateLimit(
+    const r1 = await enforceRateLimit(
       fakeRequest({ headers: { "x-forwarded-for": "1.1.1.1" } }), "rot", 1, 60000
     );
     expect(r1).toBeNull();
-    const r2 = enforceRateLimit(
+    const r2 = await enforceRateLimit(
       fakeRequest({ headers: { "x-forwarded-for": "2.2.2.2" } }), "rot", 1, 60000
     );
     expect(r2).not.toBeNull();
@@ -121,14 +121,14 @@ describe("clientIdentifier (IP trust model)", () => {
 describe("enforceRateLimit", () => {
   beforeEach(() => sweepRateLimits());
 
-  it("passes through while under the limit", () => {
-    expect(enforceRateLimit(fakeRequest(), "t", 3, 60000)).toBeNull();
-    expect(enforceRateLimit(fakeRequest(), "t", 3, 60000)).toBeNull();
+  it("passes through while under the limit", async () => {
+    expect(await enforceRateLimit(fakeRequest(), "t", 3, 60000)).toBeNull();
+    expect(await enforceRateLimit(fakeRequest(), "t", 3, 60000)).toBeNull();
   });
 
-  it("returns a 429 with Retry-After once the limit is hit", () => {
-    for (let i = 0; i < 3; i++) enforceRateLimit(fakeRequest(), "t2", 3, 60000);
-    const blocked = enforceRateLimit(fakeRequest(), "t2", 3, 60000);
+  it("returns a 429 with Retry-After once the limit is hit", async () => {
+    for (let i = 0; i < 3; i++) await enforceRateLimit(fakeRequest(), "t2", 3, 60000);
+    const blocked = await enforceRateLimit(fakeRequest(), "t2", 3, 60000);
     expect(blocked).not.toBeNull();
     expect(blocked!.status).toBe(429);
     expect(blocked!.headers.get("Retry-After")).toBeTruthy();

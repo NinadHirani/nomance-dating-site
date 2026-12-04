@@ -30,12 +30,12 @@ export async function POST(request: NextRequest) {
     const mode = resolveApiRouteMode(request, Boolean(getSupabaseAdmin()));
     if (mode.kind === "guest") {
       guestRequest = true;
-      const limited = enforceRateLimit(request, "coach-demo", 10, 60000);
+      const limited = await enforceRateLimit(request, "coach-demo", 10, 60000);
       if (limited) return limited;
     } else if (mode.kind === "authenticated") {
       const auth = await requireUser(request);
       if ("response" in auth) return auth.response;
-      const limited = enforceRateLimit(request, "coach", 20, 60000, auth.context.userId);
+      const limited = await enforceRateLimit(request, "coach", 20, 60000, auth.context.userId);
       if (limited) return limited;
       sessionUserId = auth.context.userId;
     } else {
