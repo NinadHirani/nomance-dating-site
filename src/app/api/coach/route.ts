@@ -6,6 +6,15 @@ import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin, resolv
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
 
+// Small stable string hash for deterministic fallback selection.
+function stableHash(input: string): number {
+  let h = 0;
+  for (let i = 0; i < input.length; i++) {
+    h = (h * 31 + input.charCodeAt(i)) | 0;
+  }
+  return Math.abs(h);
+}
+
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
@@ -17,8 +26,10 @@ export async function POST(request: NextRequest) {
     // permission for demo: requireUser returns 503 when Supabase is not
     // configured, so non-guest callers get Service unavailable, never demo data.
     let sessionUserId: string | null = null;
+    let guestRequest = false;
     const mode = resolveApiRouteMode(request, Boolean(getSupabaseAdmin()));
     if (mode.kind === "guest") {
+      guestRequest = true;
       const limited = enforceRateLimit(request, "coach-demo", 10, 60000);
       if (limited) return limited;
     } else if (mode.kind === "authenticated") {
@@ -43,7 +54,14 @@ export async function POST(request: NextRequest) {
     }
 
     const hasOpenAI = Boolean(process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY.includes("your-api-key"));
-    const openai = hasOpenAI ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
+    // PAID-API GATE (security review round 3): the guest cookie is
+    // client-forgeable and the in-memory limiter is per-instance, so neither
+    // can be trusted to protect the owner's OpenAI spend. Guest requests
+    // NEVER reach the OpenAI path: they get deterministic local fallback
+    // responses whether or not OPENAI_API_KEY exists. OpenAI-backed answers
+    // require a real authenticated session user; the IP/user rate limits
+    // remain defense in depth, not the payment control.
+    const openai = hasOpenAI && !guestRequest ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
 
     if (requestType === "analyze_bio") {
       if (openai) {
@@ -177,14 +195,17 @@ export async function POST(request: NextRequest) {
         }
       }
 
-      // Thoughtful, context-rich fallback advice
+      // Thoughtful, context-rich fallback advice. Selection is deterministic
+      // (hash of the message + history length), not random, so the same
+      // conversation state always yields the same response and the fallback
+      // path is testable and reproducible.
       const advicePool = [
         "The best dating profiles aren't about pleasing everyone—they act like a beacon for the right person. What's one passion or quirk you'd love your future partner to appreciate?",
         "When messaging matches, try picking one specific detail from their photos or prompts and asking an open question. For instance: 'I noticed your photo at the pottery wheel—how long did it take to master centering?'",
         "Dating should feel energizing rather than exhausting. If a conversation feels one-sided after 3-4 exchanges, it's okay to redirect your energy to matches who invest reciprocal effort.",
         "A clear intention doesn't scare away the right people; it filters out mismatched expectations early. Celebrate knowing what you're looking for!"
       ];
-      const selected = advicePool[Math.floor(Math.random() * advicePool.length)];
+      const selected = advicePool[stableHash(`${message ?? ""}|${(conversationHistory || []).length}`) % advicePool.length];
 
       return NextResponse.json({
         message: selected,

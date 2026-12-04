@@ -208,22 +208,40 @@ ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS created_at TIMESTAMP 
 -- The checks live in SECURITY DEFINER helper functions on purpose: policies
 -- that subquery the other table directly (rooms -> room_members -> rooms)
 -- trigger Postgres' "infinite recursion detected in policy" abort at query
--- time. Each helper is self-guarded (auth.uid() = p_user_id), so it can only
--- ever answer "am *I* a member/creator" and cannot be called by anyone to
--- probe someone else's membership, and it returns false for anonymous
--- callers, so evaluating a policy can never fail for anon.
+-- time.
+--
+-- IDENTITY DERIVATION (security review round 3): every helper derives the
+-- identity from auth.uid() internally; none takes a user id argument. A
+-- caller therefore cannot name another user, in a policy evaluation or in a
+-- direct RPC call (PostgREST exposes public-schema functions), so invite-only
+-- membership cannot be probed for third parties. nomance_is_room_open()
+-- returns true only for rooms that are already world-readable and false for
+-- both invite-only and nonexistent rooms, so it leaks nothing either.
+--
+-- search_path is pinned to pg_catalog, public (Supabase hardening guidance)
+-- and every referenced object is schema-qualified, so a hostile object in
+-- another schema cannot shadow these names.
+--
+-- EXECUTE GRANTS (security review round 3): the default PUBLIC grant is
+-- revoked. The minimum set for policy evaluation is anon + authenticated +
+-- service_role, because RLS policies are evaluated in the calling role's
+-- context and anon may legitimately query both tables (it sees open rooms).
+-- Revoking from anon would make anon queries of those tables error out, so
+-- anon keeps execute; safety comes from the identity derivation above, not
+-- from the grant list.
 
-CREATE OR REPLACE FUNCTION public.nomance_is_room_member(p_room_id uuid, p_user_id uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT auth.uid() IS NOT NULL AND auth.uid() = p_user_id
-    AND EXISTS (
-      SELECT 1 FROM public.room_members
-      WHERE room_id = p_room_id AND user_id = p_user_id
-    );
+CREATE OR REPLACE FUNCTION public.nomance_is_room_member(p_room_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.room_members
+    WHERE room_id = p_room_id AND user_id = auth.uid()
+  );
 $$;
 
 CREATE OR REPLACE FUNCTION public.nomance_is_room_open(p_room_id uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
   SELECT auth.uid() IS NOT NULL
     AND EXISTS (
       SELECT 1 FROM public.interest_rooms
@@ -231,21 +249,28 @@ RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS
     );
 $$;
 
-CREATE OR REPLACE FUNCTION public.nomance_is_room_creator(p_room_id uuid, p_user_id uuid)
-RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
-  SELECT auth.uid() IS NOT NULL AND auth.uid() = p_user_id
-    AND EXISTS (
-      SELECT 1 FROM public.interest_rooms
-      WHERE id = p_room_id AND created_by = p_user_id
-    );
+CREATE OR REPLACE FUNCTION public.nomance_is_room_creator(p_room_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER
+SET search_path = pg_catalog, public AS $$
+  SELECT EXISTS (
+    SELECT 1 FROM public.interest_rooms
+    WHERE id = p_room_id AND created_by = auth.uid()
+  );
 $$;
+
+REVOKE ALL ON FUNCTION public.nomance_is_room_member(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.nomance_is_room_open(uuid) FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.nomance_is_room_creator(uuid) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION public.nomance_is_room_member(uuid) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.nomance_is_room_open(uuid) TO anon, authenticated, service_role;
+GRANT EXECUTE ON FUNCTION public.nomance_is_room_creator(uuid) TO anon, authenticated, service_role;
 
 DROP POLICY IF EXISTS "Anyone can read rooms" ON public.interest_rooms;
 CREATE POLICY "Rooms are readable per privacy" ON public.interest_rooms FOR SELECT
   USING (
     NOT COALESCE(invite_only, false)
     OR created_by = auth.uid()
-    OR public.nomance_is_room_member(id, auth.uid())
+    OR public.nomance_is_room_member(id)
   );
 DROP POLICY IF EXISTS "Users can create rooms" ON public.interest_rooms;
 CREATE POLICY "Users can create rooms" ON public.interest_rooms FOR INSERT WITH CHECK (auth.uid() = created_by);
@@ -263,7 +288,7 @@ CREATE POLICY "Room membership visibility follows room privacy" ON public.room_m
   USING (
     user_id = auth.uid()
     OR public.nomance_is_room_open(room_id)
-    OR public.nomance_is_room_creator(room_id, auth.uid())
+    OR public.nomance_is_room_creator(room_id)
   );
 
 -- Membership writes, ACTIVE (no longer a commented draft): authenticated
@@ -279,7 +304,7 @@ CREATE POLICY "Users join open rooms; creators seed theirs" ON public.room_membe
     auth.uid() = user_id
     AND (
       public.nomance_is_room_open(room_id)
-      OR public.nomance_is_room_creator(room_id, auth.uid())
+      OR public.nomance_is_room_creator(room_id)
     )
   );
 DROP POLICY IF EXISTS "Users can leave rooms" ON public.room_members;

@@ -213,3 +213,29 @@ Six findings addressed in one commit (auth/identity, abuse-prevention honesty, m
    needed: non-members cannot see invite-only rooms at all, so no join button can
    strand them. event_participants INSERT/DELETE are pinned self-join/self-leave;
    its public SELECT is documented as the product decision for the public events feed.
+
+## Security review round 3 (4 Dec 2026, final gate before Phase 6)
+
+1. Phase 3 helpers carry no user-id argument anymore: `nomance_is_room_member(room_id)`,
+   `nomance_is_room_creator(room_id)`, `nomance_is_room_open(room_id)` all derive the
+   identity from `auth.uid()` internally, so a caller (including via Supabase RPC,
+   which exposes public-schema functions) cannot name another user and invite-only
+   membership cannot be probed for third parties. `search_path` is pinned to
+   `pg_catalog, public` with every referenced object schema-qualified; the default
+   PUBLIC execute grant is revoked and the minimum set for policy evaluation
+   (anon, authenticated, service_role) is granted explicitly, with the reasoning
+   documented in-file: RLS policies evaluate in the calling role's context and anon
+   legitimately reads open rooms, so anon keeps execute while safety rests on the
+   identity derivation, not the grant list. RPC exposure is documented: each function
+   answers only about the caller themselves; `nomance_is_room_open` returns true only
+   for already-public rooms, so it is not an oracle for hidden rooms.
+2. Guest `/api/coach` can no longer reach OpenAI under any configuration: the guest
+   cookie is client-forgeable and the in-memory limiter is per-instance, so the paid
+   API gate is now structural, not throttling. Guest requests always get the local
+   fallback responses, whether or not OPENAI_API_KEY exists; OpenAI-backed answers
+   require a real authenticated session user. The chat fallback selection is now
+   deterministic (stable hash of message + history length) instead of random.
+   Regression tests (tests/coach-guest-gate.test.ts) prove, with a key present in the
+   environment and the network layer stubbed to fail loudly: guest chat, bio and
+   photo requests answer locally with zero network calls; repeated requests give the
+   identical answer; rate limiting still applies and never touches OpenAI.
