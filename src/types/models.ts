@@ -83,6 +83,8 @@ export interface MessageRow {
   seen_at?: string | null;
   /** Set on a message shown before the server confirmed it. */
   _optimistic?: boolean;
+  /** Set on an optimistic message whose insert failed; tappable to retry. */
+  _failed?: boolean;
 }
 
 export interface MatchRow {
