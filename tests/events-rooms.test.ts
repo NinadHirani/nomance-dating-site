@@ -1,5 +1,10 @@
 import { describe, it, expect } from "vitest";
-import { eventJoinDecision, roomJoinDecision } from "@/lib/events-rooms";
+import {
+  eventJoinDecision,
+  roomJoinDecision,
+  mapJoinEventError,
+  isMissingRpcError,
+} from "@/lib/events-rooms";
 import type { EventRow, RoomRow } from "@/types/models";
 
 const event = (over: Partial<EventRow> = {}): EventRow =>
@@ -38,5 +43,41 @@ describe("roomJoinDecision", () => {
   it("lets members join open rooms and leave any room they are in", () => {
     expect(roomJoinDecision(room(), "me", false)).toEqual({ allowed: true });
     expect(roomJoinDecision(room({ invite_only: true, created_by: "creator" }), "someone-else", true)).toEqual({ allowed: true });
+  });
+});
+
+describe("mapJoinEventError (Phase 6 review round)", () => {
+  it("maps a 23505 unique violation to an idempotent already-joined", () => {
+    expect(mapJoinEventError({ code: "23505", message: "duplicate key value violates unique constraint" }))
+      .toEqual({ message: "You're already in this event", alreadyJoined: true });
+  });
+
+  it("maps a duplicate-key message without a code the same way", () => {
+    expect(mapJoinEventError({ message: "duplicate key value violates unique constraint" }))
+      .toEqual({ message: "You're already in this event", alreadyJoined: true });
+  });
+
+  it("maps the guarded RPC's EVENT_FULL refusal", () => {
+    expect(mapJoinEventError({ code: "P0001", message: "EVENT_FULL" }))
+      .toEqual({ message: "This event just filled up", eventFull: true });
+  });
+
+  it("maps anything else to an honest generic failure", () => {
+    expect(mapJoinEventError({ code: "42501", message: "row-level security violation" }))
+      .toEqual({ message: "That didn't go through. Please try again." });
+    expect(mapJoinEventError(null)).toEqual({ message: "That didn't go through. Please try again." });
+  });
+});
+
+describe("isMissingRpcError (Phase 6 review round)", () => {
+  it("recognises a not-yet-deployed function", () => {
+    expect(isMissingRpcError({ code: "PGRST202", message: "Could not find the function public.join_event" })).toBe(true);
+    expect(isMissingRpcError({ message: "Could not find the function public.join_event in the schema cache" })).toBe(true);
+  });
+
+  it("treats real failures as failures, not as a missing RPC", () => {
+    expect(isMissingRpcError({ code: "P0001", message: "EVENT_FULL" })).toBe(false);
+    expect(isMissingRpcError({ code: "42501", message: "row-level security violation" })).toBe(false);
+    expect(isMissingRpcError(null)).toBe(false);
   });
 });

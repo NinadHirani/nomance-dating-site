@@ -268,14 +268,40 @@ Delivered on `feat/production-readiness-phase1` (commits 7af324b, 4644fa0, 6bcc0
   failure, and a realtime UPDATE handler syncs read state across tabs. No
   web push / email delivery added: those need proper opt-in, provider config
   and privacy handling that do not exist yet, so nothing is faked.
-- **Accessibility + smoke E2E (942a280)**: all 15 icon-only buttons across
-  pages audited and given accurate `aria-label`s; images already carry alt
-  text. `scripts/smoke-routes.mjs` (`npm run smoke`) boots the production
-  build and asserts every primary route answers without 5xx. Playwright was
-  deliberately skipped (browser download not needed for a dependency-light
-  repo; workspace disk-constrained). Owner step for real browser E2E:
+- **Accessibility + route availability smoke (942a280, refined in the Phase 6
+  review round)**: all 15 icon-only buttons across pages audited and given
+  accurate `aria-label`s; images already carry alt text.
+  `scripts/smoke-routes.mjs` (`npm run smoke`) boots the server and asserts
+  every primary route answers without 5xx. Scope honesty: HTTP status only,
+  no authenticated behaviour, realtime, or interactions, so it is a ROUTE
+  AVAILABILITY smoke, not end-to-end coverage. Playwright was deliberately
+  skipped (browser download not needed for a dependency-light repo; workspace
+  disk-constrained). Owner step for real browser E2E:
   `npm i -D @playwright/test && npx playwright install` then drive
   /auth -> /onboarding -> /discover-or-search -> /messages flows.
+
+- **Phase 6 review-round fixes (4 Dec 2026 evening)**:
+  * Events: real `event_participants` counts fetched and merged into the UI
+    state (no more client-guessed counts); host is persisted into
+    `event_participants` on event creation, with compensating delete of the
+    unhosted event if that insert fails; duplicate-join preflight; the
+    guarded `join_event` RPC is called first, with fallback to the direct
+    insert until the migration is applied.
+  * `migration/phase6-events-capacity.sql` (OWNER STEP, idempotent, not run):
+    unique `(event_id, user_id)` constraint, atomic SECURITY DEFINER
+    `join_event(uuid)` that row-locks the event, recounts participants inside
+    the lock and refuses when full, and a backfill that adds every missing
+    host as a participant. Until it is applied, DB-side capacity enforcement
+    does not exist; the client preflight is guidance only.
+  * Invite-only rooms: the creation toast and dialog no longer claim invitees
+    can be added; there is no invite table or invitee flow yet, so the copy
+    says only the creator can see the room for now.
+  * OAuth callback: `next` is normalized through URL parsing
+    (`resolveNextUrl`) and only same-origin relative paths are honoured,
+    falling back to `/social`; regression tests cover protocol-relative,
+    scheme, absolute-foreign, backslash and NUL bypasses, plus an end-to-end
+    route-level redirect check.
+
 - **CI (84e893e)**: `.github/workflows/ci.yml` runs lint, typecheck, unit
   tests, and build on the feature branch and PRs. (Committed via the GitHub
   API because the local token lacks `workflow` scope.)

@@ -1,7 +1,9 @@
-// Phase 6 critical-route smoke test: boots the Next.js dev server and checks
-// every primary route answers (redirects allowed, 5xx not). Playwright was
-// skipped deliberately: no browser-download dependency on this repo (disk-
-// constrained workspace); document the owner step for real browser E2E in
+// Phase 6 route availability smoke: boots the Next.js server and checks every
+// primary route answers (redirects allowed, 5xx not). HTTP status only: it
+// does NOT exercise authenticated behaviour, realtime, or interactions, so it
+// is a route availability check, not end-to-end coverage. Playwright was
+// skipped deliberately (no browser-download dependency on this repo, disk-
+// constrained workspace); the owner step for real browser E2E is in
 // docs/AUDIT_AND_PLAN.md.
 import { spawn } from "node:child_process";
 

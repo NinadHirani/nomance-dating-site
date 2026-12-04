@@ -31,3 +31,35 @@ export function roomJoinDecision(
   }
   return { allowed: true }
 }
+
+// DB error mapping for the event join path (Phase 6 review round): the UI
+// reports what actually happened instead of one generic failure toast.
+// - 23505 / duplicate key: the membership already exists (idempotent rejoin)
+// - P0001 'EVENT_FULL': the guarded join_event RPC refused an overbooked join
+// - anything else: an honest generic failure
+export type MappedJoinError = {
+  message: string;
+  alreadyJoined?: boolean;
+  eventFull?: boolean;
+};
+
+export function mapJoinEventError(error: unknown): MappedJoinError {
+  const err = error as { code?: string; message?: string } | null;
+  const code = err?.code ?? "";
+  const message = err?.message ?? "";
+  if (code === "23505" || /duplicate key/i.test(message)) {
+    return { message: "You're already in this event", alreadyJoined: true };
+  }
+  if (code === "P0001" && /EVENT_FULL|full/i.test(message)) {
+    return { message: "This event just filled up", eventFull: true };
+  }
+  return { message: "That didn't go through. Please try again." };
+}
+
+// True when the error means the guarded RPC itself is not deployed yet, so
+// the caller can fall back to the direct insert (pre-migration behaviour).
+export function isMissingRpcError(error: unknown): boolean {
+  const err = error as { code?: string; message?: string } | null;
+  if (!err) return false;
+  return err.code === "PGRST202" || /could not find the function/i.test(err.message ?? "");
+}

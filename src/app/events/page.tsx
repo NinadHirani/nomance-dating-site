@@ -18,7 +18,12 @@ import { LoadingScreen } from "@/components/loading-screen";
 import { Calendar, MapPin, Users, Zap, Video, Coffee, Palette, BookOpen, Heart, Clock, ChevronRight, Plus, Loader2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
-import { eventJoinDecision, roomJoinDecision } from "@/lib/events-rooms";
+import {
+  eventJoinDecision,
+  roomJoinDecision,
+  mapJoinEventError,
+  isMissingRpcError,
+} from "@/lib/events-rooms";
 
 const SAMPLE_EVENTS = [
   {
@@ -98,6 +103,10 @@ export default function EventsPage() {
   const [creatingEvent, setCreatingEvent] = useState(false);
   const [showCreateRoom, setShowCreateRoom] = useState(false);
   const [creatingRoom, setCreatingRoom] = useState(false);
+  // Real participant counts keyed by event id, fetched from event_participants
+  // (Phase 6 review fix): the list query does not aggregate them, so the UI
+  // never guesses current_participants.
+  const [eventCounts, setEventCounts] = useState<Record<string, number>>({});
   const [memberCounts, setMemberCounts] = useState<Record<string, number>>({});
   const [newRoom, setNewRoom] = useState({
     name: "",
@@ -152,7 +161,27 @@ export default function EventsPage() {
           eventsResult = (data as EventRow[]) || [];
         }
 
-        setEvents(eventsResult);
+        // Phase 6 review fix: real participant counts from event_participants
+        // (grouped client-side over the fetched event ids). Rows get the real
+        // count; an event with no rows shows 0, never a stale guess.
+        const eventIds = eventsResult.map((e) => e.id);
+        const countsByEvent: Record<string, number> = {};
+        if (eventIds.length > 0) {
+          const { data: participantRows } = await supabase
+            .from('event_participants')
+            .select('event_id')
+            .in('event_id', eventIds);
+          for (const row of participantRows || []) {
+            countsByEvent[row.event_id] = (countsByEvent[row.event_id] || 0) + 1;
+          }
+        }
+        setEventCounts(countsByEvent);
+        setEvents(
+          eventsResult.map((e) => ({
+            ...e,
+            current_participants: countsByEvent[e.id] ?? 0,
+          }))
+        );
 
         // Fetch Rooms
         const { data: roomsData } = await supabase
@@ -200,12 +229,14 @@ export default function EventsPage() {
         setEvents([]);
         setRooms([]);
         setMemberCounts({});
+        setEventCounts({});
       }
     } catch (error) {
       console.error("Error fetching events:", error);
       setEvents([]);
       setRooms([]);
       setMemberCounts({});
+      setEventCounts({});
     } finally {
       setLoading(false);
     }
@@ -272,17 +303,51 @@ export default function EventsPage() {
         setJoinedEvents(prev => prev.filter(id => id !== eventId));
         toast.info("You've left the event");
       } else {
-        // Capacity is enforced honestly client-side as guidance; the DB
-        // remains authoritative.
-        const decision = eventJoinDecision(events.find(e => e.id === eventId));
+        // Client-side preflight over the REAL participant count; the DB-side
+        // guard (join_event RPC from migration/phase6-events-capacity.sql) is
+        // authoritative for capacity and races once the owner applies it.
+        const decision = eventJoinDecision(
+          events.find(e => e.id === eventId),
+          eventCounts[eventId]
+        );
         if (!decision.allowed) {
           toast.error(decision.reason);
           return;
         }
-        const { error } = await supabase
+
+        // Duplicate preflight: an existing membership is "already in", not an
+        // error, and the unique (event_id, user_id) constraint is the backstop.
+        const { data: existing } = await supabase
           .from('event_participants')
-          .insert({ event_id: eventId, user_id: user.id });
-        if (error) throw error;
+          .select('event_id')
+          .eq('event_id', eventId)
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (existing) {
+          setJoinedEvents(prev => (prev.includes(eventId) ? prev : [...prev, eventId]));
+          toast.info("You're already in this event");
+          return;
+        }
+
+        // Guarded RPC first (atomic capacity + idempotent insert); fall back
+        // to the direct insert when the guarded function is not deployed yet.
+        const { error: rpcErr } = await supabase.rpc('join_event', { p_event_id: eventId });
+        let joinError = rpcErr;
+        if (joinError && isMissingRpcError(joinError)) {
+          const { error } = await supabase
+            .from('event_participants')
+            .insert({ event_id: eventId, user_id: user.id });
+          joinError = error;
+        }
+
+        if (joinError) {
+          const mapped = mapJoinEventError(joinError);
+          toast.error(mapped.message);
+          if (mapped.alreadyJoined) {
+            setJoinedEvents(prev => (prev.includes(eventId) ? prev : [...prev, eventId]));
+          }
+          return;
+        }
 
         setJoinedEvents(prev => [...prev, eventId]);
         toast.success("You're in! Check your email for details.");
@@ -388,9 +453,23 @@ export default function EventsPage() {
 
       if (error) throw error;
 
+      // Phase 6 review fix: no invitation flow exists yet (no invite table or
+      // invitee UI), so the copy must not promise invitees.
       toast.success(newRoom.invite_only
-        ? "Invite-only room created. Only you and your invitees can see it."
+        ? "Invite-only room created. Only you can see it for now (invitations aren't supported yet)."
         : "Room created! People will see it in the rooms list.");
+
+      // Creator is the room's first real member so member counts are honest.
+      if (data && data.length > 0) {
+        const { error: memberErr } = await supabase
+          .from('room_members')
+          .insert({ room_id: data[0].id as string, user_id: user.id });
+        if (memberErr) {
+          // The room itself saved and the creator still sees it via the
+          // created_by policy; membership can be re-established on retry.
+          console.warn("Creator room membership insert failed:", memberErr);
+        }
+      }
       setShowCreateRoom(false);
       setNewRoom({ name: "", description: "", topic: "", invite_only: false });
       if (data && data.length > 0) {
@@ -450,6 +529,23 @@ export default function EventsPage() {
         .select();
 
       if (error) throw error;
+
+      // Phase 6 review fix: persist the host as the first participant right
+      // here, so counts are real after a reload. If the membership insert
+      // fails, the just-created event is removed again (own-row policy):
+      // an event without its host as a participant would under-count and
+      // could be overbooked.
+      if (data && data.length > 0) {
+        const createdEventId = data[0].id as string;
+        const { error: hostErr } = await supabase
+          .from('event_participants')
+          .insert({ event_id: createdEventId, user_id: user.id });
+        if (hostErr) {
+          console.warn("Host membership insert failed, removing the unhosted event:", hostErr);
+          await supabase.from('events').delete().eq('id', createdEventId);
+          throw hostErr;
+        }
+      }
 
       if (data && data.length > 0) {
         const newEventData = {
@@ -782,7 +878,7 @@ export default function EventsPage() {
                   <DialogContent className="max-w-md">
                     <DialogHeader>
                       <DialogTitle>Create an Interest Room</DialogTitle>
-                      <DialogDescription>Gather people around a shared interest. Toggle invite-only to keep it select.</DialogDescription>
+                      <DialogDescription>Gather people around a shared interest. Toggle invite-only to keep the room private to you for now (invitations aren&apos;t supported yet).</DialogDescription>
                     </DialogHeader>
                     <div className="space-y-4">
                       <div className="space-y-2">

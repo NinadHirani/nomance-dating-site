@@ -53,6 +53,7 @@ vi.mock("@/lib/supabase-server", () => ({
 }));
 
 import { GET } from "@/app/auth/callback/route";
+import { resolveNextUrl } from "@/lib/next-redirect";
 
 function requestFor(url: string) {
   return new Request(url);
@@ -124,5 +125,45 @@ describe("OAuth callback profile setup", () => {
     expect(res.status).toBe(307);
     const loc = res.headers.get("location") ?? "";
     expect(loc).toContain("/auth?error=");
+  });
+});
+
+describe("open-redirect guard: resolveNextUrl (Phase 6 review round)", () => {
+  const ORIGIN = "http://localhost:3100";
+
+  it("passes same-origin relative paths through (path, query, hash)", () => {
+    expect(resolveNextUrl("/matches", ORIGIN)).toBe("/matches");
+    expect(resolveNextUrl("/events?tab=upcoming#top", ORIGIN)).toBe("/events?tab=upcoming#top");
+    expect(resolveNextUrl("/", ORIGIN)).toBe("/");
+  });
+
+  it("falls back to /social for missing or non-relative values", () => {
+    expect(resolveNextUrl(null, ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("   ", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("matches", ORIGIN)).toBe("/social");
+  });
+
+  it("rejects protocol-relative and absolute foreign URLs", () => {
+    expect(resolveNextUrl("//evil.com", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("//evil.com/path", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("https://evil.com/social", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("http://localhost:3100.evil.com/x", ORIGIN)).toBe("/social");
+  });
+
+  it("rejects scheme and encoded-bypass payloads", () => {
+    expect(resolveNextUrl("javascript:alert(1)", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("data:text/html,<script>alert(1)</script>", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("/\\evil.com", ORIGIN)).toBe("/social");
+    expect(resolveNextUrl("/social\u0000?x=1", ORIGIN)).toBe("/social");
+  });
+
+  it("keeps the redirect inside the request origin end-to-end", async () => {
+    const res = await GET(requestFor("http://localhost:3100/auth/callback?code=c&next=//evil.com"));
+    expect(res.status).toBe(307);
+    const loc = res.headers.get("location") ?? "";
+    expect(loc.startsWith("http://localhost:3100")).toBe(true);
+    expect(loc).toContain("/social");
+    expect(loc).not.toContain("evil.com");
   });
 });

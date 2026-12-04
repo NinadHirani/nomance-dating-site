@@ -1,5 +1,6 @@
 import { NextResponse } from 'next/server'
 import { createSupabaseServer } from '@/lib/supabase-server'
+import { resolveNextUrl } from '@/lib/next-redirect'
 
 // Phase 6 (OAuth account-setup robustness):
 //  - The username candidate is sanitized, and taken names fall back to
@@ -10,6 +11,9 @@ import { createSupabaseServer } from '@/lib/supabase-server'
 //    already valid at that point, so the user keeps it and lands on
 //    /onboarding with a profile_error parameter they can see and act on
 //    (complete the profile there), instead of silently missing profile data.
+//  - The `next` redirect target is normalized through URL parsing and only
+//    same-origin relative paths are honoured (open-redirect guard); anything
+//    else falls back to /social.
 
 function sanitizeUsername(raw: string | null | undefined): string | null {
   if (!raw) return null
@@ -108,7 +112,7 @@ export async function GET(request: Request) {
         return NextResponse.redirect(url.toString())
       }
 
-      return NextResponse.redirect(`${origin}${next}`)
+      return NextResponse.redirect(new URL(resolveNextUrl(next, origin), origin).toString())
     }
   }
 
