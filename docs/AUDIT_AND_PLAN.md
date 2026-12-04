@@ -109,13 +109,25 @@ missing silently.
 (unconfigured Supabase or guest mode); real empty states for authenticated users;
 username-uniqueness recovery (D11); middleware hardening (D9).
 
-**Phase 3: schema alignment + data integrity migration.** Resolve D5 (single source of
-truth SQL), unordered-pair match uniqueness with backfill, indexes, verified realtime
-publication setup, storage path-ownership policies. Run only with owner approval.
+**Phase 3: schema alignment + data integrity migration.** DONE (authored 4 Dec 2026,
+`migration/phase3-schema-alignment.sql`): resolves D5 by aligning `events` to the app
+contract (single `created_by` ownership column; `host_id` renamed or backfilled then
+dropped, with the destructive step documented in-file), unions `interest_rooms` shapes,
+adds hot-path indexes, enables realtime publication idempotently, and prints a
+verification report. Unordered-pair match uniqueness and storage path-ownership policies
+were already covered by phase1-security-hardening.sql v2. RUN ONLY WITH OWNER APPROVAL
+(the file header documents impact; the only destructive statement is the guarded
+host_id drop, commented out if the owner prefers to keep it).
 
-**Phase 4: abuse prevention.** Auth + rate limiting on /api/coach, /api/notifications,
-/api/quality-score; content-length limits enforced server-side via DB CHECKs;
-block/report enforcement in feed and match queries.
+**Phase 4: abuse prevention.** DONE (4 Dec 2026): `src/lib/rate-limit.ts` +
+`src/lib/api-auth.ts` (requireUser, enforceRateLimit, guest-cookie demo gating) wired
+into /api/coach (auth + 20/min per user, 10/min per IP for demo), /api/notifications
+(GET/PATCH 60/min, POST restricted to self-notify), /api/quality-score (5/min,
+self-only; batch mode removed from the client route). Coach input caps mirror DB
+constraints. `migration/phase4-abuse-prevention.sql` adds posts content CHECKs.
+Blocked users are filtered from discovery (matches page) in addition to the existing
+social-feed filter. The limiter is per-instance memory: documented limitation, swap
+for a shared store when scaling.
 
 **Phase 5: tests + CI.** Add vitest; unit tests for the matching algorithm, message
 sanitizer and demo-mode helper; integration smoke tests against a Supabase staging

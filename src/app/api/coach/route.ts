@@ -1,6 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
+import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin } from "@/lib/api-auth";
 
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
@@ -10,6 +11,29 @@ export async function POST(request: NextRequest) {
     const body = await request.json();
     const { action, type, bio, userId, message, conversationHistory = [] } = body;
     const requestType = action || type;
+
+    // Phase 4 (D8): auth + rate limiting. Demo/guest requests stay allowed
+    // (tighter IP-based limit); everything else requires a valid session.
+    if (!getSupabaseAdmin() || isGuestRequest(request)) {
+      const limited = enforceRateLimit(request, "coach-demo", 10, 60000);
+      if (limited) return limited;
+    } else {
+      const auth = await requireUser(request);
+      if ("response" in auth) return auth.response;
+      const limited = enforceRateLimit(request, "coach", 20, 60000, auth.context.userId);
+      if (limited) return limited;
+    }
+
+    // Input caps mirror the DB constraints (phase1 migration + phase4 posts cap).
+    if (typeof bio === "string" && bio.length > 2000) {
+      return NextResponse.json({ error: "Bio too long (max 2000 chars)" }, { status: 400 });
+    }
+    if (typeof message === "string" && message.length > 4000) {
+      return NextResponse.json({ error: "Message too long (max 4000 chars)" }, { status: 400 });
+    }
+    if (!Array.isArray(conversationHistory) || conversationHistory.length > 50) {
+      return NextResponse.json({ error: "conversationHistory too long (max 50 items)" }, { status: 400 });
+    }
 
     const hasOpenAI = Boolean(process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY.includes("your-api-key"));
     const openai = hasOpenAI ? new OpenAI({ apiKey: process.env.OPENAI_API_KEY }) : null;
@@ -158,9 +182,6 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ error: "Invalid request type" }, { status: 400 });
   } catch (error: unknown) {
     console.error("Coach API error:", error);
-    return NextResponse.json(
-      { message: "Authentic connections take intention. Let's focus on highlighting what makes you genuinely unique!" },
-      { status: 200 }
-    );
+    return NextResponse.json({ error: "Coach is unavailable right now. Please try again." }, { status: 500 });
   }
 }

@@ -1,24 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getErrorMessage } from "@/lib/utils";
+import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin } from "@/lib/api-auth";
 
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
 
-function getSupabaseAdmin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key || key.includes("YOUR_")) {
-    return null;
-  }
-  return createClient(url, key);
-}
+// getSupabaseAdmin now comes from @/lib/api-auth (Phase 4).
 
 // GET: Fetch notifications for current user
 export async function GET(request: NextRequest) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
+      // Demo notifications only for explicit guest mode; otherwise never fake data.
+      if (!isGuestRequest(request)) {
+        return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
+      }
       return NextResponse.json({
         notifications: [
           {
@@ -57,6 +55,9 @@ export async function GET(request: NextRequest) {
     if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    const limited = enforceRateLimit(request, "notifications", 60, 60000, user.id);
+    if (limited) return limited;
 
     const { data, error } = await supabaseAdmin
       .from("notifications")
@@ -101,8 +102,21 @@ export async function POST(request: NextRequest) {
     }
 
     if (!supabaseAdmin) {
+      if (!isGuestRequest(request)) {
+        return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
+      }
       return NextResponse.json({ success: true, notification: { id: `notif-${Date.now()}`, ...body } });
     }
+
+    // Any authenticated client may notify only itself; server-side flows use
+    // the service role directly. Prevents spoofed notifications.
+    const auth = await requireUser(request);
+    if ("response" in auth) return auth.response;
+    if (user_id !== auth.context.userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
+    }
+    const limited = enforceRateLimit(request, "notifications-post", 10, 60000, auth.context.userId);
+    if (limited) return limited;
 
     const { data, error } = await supabaseAdmin
       .from("notifications")
@@ -133,6 +147,9 @@ export async function PATCH(request: NextRequest) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
+      if (!isGuestRequest(request)) {
+        return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
+      }
       return NextResponse.json({ success: true, message: "Marked as read (demo mode)" });
     }
 
@@ -150,6 +167,9 @@ export async function PATCH(request: NextRequest) {
     if (authError || !user) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
     }
+
+    const limited = enforceRateLimit(request, "notifications-patch", 60, 60000, user.id);
+    if (limited) return limited;
 
     if (mark_all) {
       const { error } = await supabaseAdmin

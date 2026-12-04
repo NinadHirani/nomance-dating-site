@@ -103,6 +103,24 @@ export default function MatchesPage() {
           }
         } catch (_) {}
 
+        // Phase 4: blocked users never appear in discovery, whichever query wins.
+        try {
+          const { data: blocks } = await supabase
+            .from("user_blocks")
+            .select("blocker_id, blocked_id")
+            .or(`blocker_id.eq.${activeUser.id},blocked_id.eq.${activeUser.id}`);
+          const hiddenIds = new Set<string>(
+            (blocks || []).map(b => (b.blocker_id === activeUser.id ? b.blocked_id : b.blocker_id))
+          );
+          (loadedProfiles as unknown[]).forEach((p, i) => {
+            const rec = p as { id?: string };
+            if (rec.id && hiddenIds.has(rec.id)) {
+              delete (loadedProfiles as unknown[])[i];
+            }
+          });
+          loadedProfiles = (loadedProfiles as unknown[]).filter(Boolean) as typeof loadedProfiles;
+        } catch (_) {}
+
         // Try RPC function first
         try {
           const { data: potentialMatches, error: discoveryError } = await supabase
