@@ -288,11 +288,18 @@ Delivered on `feat/production-readiness-phase1` (commits 7af324b, 4644fa0, 6bcc0
     guarded `join_event` RPC is called first, with fallback to the direct
     insert until the migration is applied.
   * `migration/phase6-events-capacity.sql` (OWNER STEP, idempotent, not run):
-    unique `(event_id, user_id)` constraint, atomic SECURITY DEFINER
-    `join_event(uuid)` that row-locks the event, recounts participants inside
-    the lock and refuses when full, and a backfill that adds every missing
-    host as a participant. Until it is applied, DB-side capacity enforcement
-    does not exist; the client preflight is guidance only.
+    a READ-ONLY duplicate preflight that runs FIRST and raises one actionable
+    exception (duplicate group count, extra-row total, sample event/user ids)
+    BEFORE any schema change, with a companion read-only review query in a
+    comment for manual inspection; the migration deletes and merges nothing,
+    so de-duplication stays an explicit owner decision. Then the unique
+    `(event_id, user_id)` constraint, the atomic SECURITY DEFINER
+    `join_event(uuid)` whose existing-membership check runs BEFORE the
+    capacity check (a repeated call for an already-joined user is an
+    idempotent no-op success even when the event is full; the constraint
+    stays the final race guard), and a backfill that adds every missing host
+    as a participant. Until it is applied, DB-side capacity enforcement does
+    not exist; the client preflight is guidance only.
   * Invite-only rooms: the creation toast and dialog no longer claim invitees
     can be added; there is no invite table or invitee flow yet, so the copy
     says only the creator can see the room for now.
