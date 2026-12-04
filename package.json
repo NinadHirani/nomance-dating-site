@@ -7,7 +7,10 @@
     "build": "next build",
     "start": "next start",
     "lint": "eslint",
-    "test": "vitest run"
+    "test": "vitest run",
+    "e2e:demo": "playwright test -c playwright.demo.config.ts",
+    "e2e:mocked": "playwright test -c playwright.mocked.config.ts",
+    "e2e": "npm run e2e:demo && npm run e2e:mocked"
   },
   "dependencies": {
     "@hello-pangea/dnd": "^18.0.1",
@@ -66,6 +69,7 @@
   },
   "devDependencies": {
     "@eslint/eslintrc": "^3.3.3",
+    "@playwright/test": "^1.65.2",
     "@tailwindcss/postcss": "^4",
     "@types/node": "^20",
     "@types/react": "^19",
