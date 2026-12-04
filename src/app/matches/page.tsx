@@ -131,8 +131,10 @@ export default function MatchesPage() {
         }
       }
 
-      // If still empty (e.g. fresh DB or demo mode), use rich demo profiles
-      if (loadedProfiles.length === 0) {
+      // Demo data only for explicit demo mode (guest entry or no backend); a real
+      // user on a fresh database gets real empty discovery, never fake people.
+      const inDemoMode = !isSupabaseConfigured() || !!activeUser.is_guest;
+      if (loadedProfiles.length === 0 && inDemoMode) {
         loadedProfiles = DEMO_PROFILES.filter(p => p.id !== activeUser.id);
         if (!currentProfile) {
           currentProfile = {

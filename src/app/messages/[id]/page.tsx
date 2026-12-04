@@ -40,6 +40,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
   const [showDatePlanner, setShowDatePlanner] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [otherUserTyping, setOtherUserTyping] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [otherUserOnline, setOtherUserOnline] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -69,10 +70,13 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
         if (!mounted) return;
         setUser(activeUser);
 
-        // Check if this is a demo match or Supabase is unconfigured
-        const demoMatch = DEMO_MATCHES.find(m => m.id === matchId) || (matchId.startsWith("m") ? DEMO_MATCHES[0] : null);
-        
-        if (demoMatch || !isSupabaseConfigured()) {
+        // Demo mode is explicit only: Supabase unconfigured, or the user entered
+        // through the guest/demo entry. Real authenticated users never get demo data,
+        // no matter what the id in the URL looks like.
+        const inDemoMode = !isSupabaseConfigured() || !!activeUser.is_guest;
+
+        if (inDemoMode) {
+          const demoMatch = DEMO_MATCHES.find(m => m.id === matchId) || null;
           const matchTarget = demoMatch || DEMO_MATCHES[0];
           setMatchInfo({
             id: matchId,
@@ -99,7 +103,14 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           return;
         }
 
-        // Live Supabase Mode
+        // Live Supabase Mode: a non-UUID id can never be a real match.
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(matchId)) {
+          if (!mounted) return;
+          setUnavailable(true);
+          setLoading(false);
+          return;
+        }
+
         const { data: matchData, error: matchError } = await supabase
           .from("matches")
           .select("id, user_1, user_2, status")
@@ -107,16 +118,10 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           .single();
 
         if (matchError || !matchData || matchData.status !== 'accepted') {
-          // Fallback to demo match rather than hard crash
-          const fallbackMatch = DEMO_MATCHES[0];
-          setMatchInfo({
-            id: matchId,
-            user_1: fallbackMatch.user_1,
-            user_2: fallbackMatch.user_2,
-            status: 'accepted',
-            otherProfile: fallbackMatch.otherProfile,
-          });
-          setMessages(fallbackMatch.lastMessage ? [fallbackMatch.lastMessage] : []);
+          // Not found, not shared with this user, or not accepted: show a real
+          // unavailable state. Never fabricate a conversation.
+          if (!mounted) return;
+          setUnavailable(true);
           setLoading(false);
           return;
         }
@@ -141,6 +146,14 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
         if (!mounted) return;
         setMessages(msgData || []);
 
+        // Delivery receipt for messages that reached this device from the other user.
+        await supabase
+          .from("messages")
+          .update({ delivered_at: new Date().toISOString() })
+          .eq("match_id", matchId)
+          .neq("sender_id", activeUser.id)
+          .is("delivered_at", null);
+
         await supabase
           .from("messages")
           .update({ seen_at: new Date().toISOString() })
@@ -151,13 +164,8 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
         setupRealtimeSubscription(activeUser.id, otherUserId);
       } catch (error: unknown) {
         console.error("Messages fetch error:", error);
-        // Seamless fallback
-        const fallback = DEMO_MATCHES[0];
-        setMatchInfo({
-          ...fallback,
-          id: matchId,
-        });
-        setMessages(fallback.lastMessage ? [fallback.lastMessage] : []);
+        if (!mounted) return;
+        setUnavailable(true);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -192,6 +200,11 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           });
 
           if (payload.new.sender_id !== currentUserId) {
+            await supabase
+              .from("messages")
+              .update({ delivered_at: new Date().toISOString() })
+              .eq("id", payload.new.id)
+              .is("delivered_at", null);
             await supabase
               .from("messages")
               .update({ seen_at: new Date().toISOString() })
@@ -272,7 +285,12 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
     e.preventDefault();
     if (!newMessage.trim() || !user) return;
 
-    const messageContent = newMessage.trim();
+    // Strip control characters and cap length before anything is sent anywhere.
+    const messageContent = newMessage
+      .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F]/g, "")
+      .trim()
+      .slice(0, 4000);
+    if (!messageContent) return;
     setNewMessage("");
     setIsTyping(false);
     broadcastTyping(false);
@@ -285,14 +303,15 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
       content: messageContent,
       created_at: new Date().toISOString(),
       seen_at: null,
-      _optimistic: false,
+      _optimistic: true,
     };
 
     const nextMessages = [...messages, optimisticMessage];
     setMessages(nextMessages);
 
-    // If offline/demo mode or demo match:
-    if (!isSupabaseConfigured() || matchId.startsWith("m") || matchId.startsWith("demo")) {
+    // Demo mode is explicit only (guest entry or unconfigured Supabase); never keyed
+    // on the id string.
+    if (!isSupabaseConfigured() || !!user?.is_guest) {
       if (typeof window !== "undefined") {
         localStorage.setItem(`nomance_chat_${matchId}`, JSON.stringify(nextMessages));
       }
@@ -329,8 +348,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
       const { data, error } = await supabase.from("messages").insert({
         match_id: matchId,
         sender_id: user.id,
-        content: messageContent,
-        delivered_at: new Date().toISOString()
+        content: messageContent
       }).select().single();
 
       if (error) {
@@ -359,6 +377,22 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
     `Your intent is ${matchInfo.otherProfile.intent?.replace('_', ' ')}. What's been your biggest learning in dating so far?`,
     `What's one thing that always makes you feel like you can trust someone?`
   ] : ["Tell me something real about your day."];
+
+  if (unavailable) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col">
+        <Navbar />
+        <main className="flex-grow flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <AlertCircle className="w-10 h-10 text-muted-foreground" />
+          <h1 className="text-xl font-bold text-foreground">Conversation unavailable</h1>
+          <p className="text-sm text-muted-foreground max-w-sm">
+            This conversation does not exist or is not shared with your account.
+          </p>
+          <Button onClick={() => router.push('/messages')}>Back to messages</Button>
+        </main>
+      </div>
+    );
+  }
 
   if (loading) {
     return (

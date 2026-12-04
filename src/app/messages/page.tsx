@@ -47,8 +47,14 @@ export default function MessagesListPage() {
         }
 
         if (matchesList.length === 0) {
-          // Use demo matches fallback if database returns empty
-          setChats(DEMO_MATCHES);
+          // Demo conversations only for explicit demo mode (guest entry or no backend);
+          // a real user with no matches yet gets a real empty state.
+          if (!isSupabaseConfigured() || activeUser.is_guest) {
+            setChats(DEMO_MATCHES);
+          } else {
+            setChats([]);
+          }
+          setLoading(false);
           return;
         }
 
