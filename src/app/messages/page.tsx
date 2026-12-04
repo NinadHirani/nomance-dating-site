@@ -194,7 +194,7 @@ className="group"
 <div className="w-20 h-20 rounded-[2rem] p-0.5 bg-gradient-to-tr from-primary via-primary/50 to-accent shadow-xl overflow-hidden">
 <div className="w-full h-full rounded-[1.8rem] border-2 border-background overflow-hidden">
 <Avatar className="w-full h-full rounded-none">
-<AvatarImage src={chat.otherProfile?.avatar_url || `https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=200&auto=format&fit=crop`} className="object-cover" />
+<AvatarImage src={chat.otherProfile?.avatar_url || undefined} className="object-cover" />
 <AvatarFallback className="bg-secondary text-primary font-black italic">{chat.otherProfile?.full_name?.[0]}</AvatarFallback>
 </Avatar>
 </div>

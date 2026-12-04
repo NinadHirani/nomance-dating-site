@@ -280,12 +280,17 @@ export default function MatchesPage() {
           .eq("mood", mood)
           .limit(20);
 
-        if (moodMatches && moodMatches.length > 0 && userProfile) {
-          const ranked = rankProfiles(userProfile, moodMatches).slice(0, 10);
-          setProfiles(ranked);
+        if (moodMatches && moodMatches.length > 0) {
+          // Real matches in this mood; rank when the viewer's profile row exists.
+          setProfiles(userProfile
+            ? rankProfiles(userProfile, moodMatches).slice(0, 10)
+            : moodMatches.slice(0, 10));
+        } else {
+          // No one in this mood yet: honest empty discovery, no demo people.
+          setProfiles([]);
         }
       } catch (e) {
-        console.warn("Mood query error, filtering locally:", e);
+        console.warn("Mood query error:", e);
       }
     } else {
       const filtered = DEMO_PROFILES.filter(p => p.id !== user.id && p.mood === mood);
@@ -462,7 +467,7 @@ export default function MatchesPage() {
                           <div className="p-8 pb-0 flex flex-col items-center">
                             <div className="w-48 h-48 rounded-[2rem] overflow-hidden border-4 border-background shadow-2xl relative group/img">
                               <img 
-                                src={profiles[currentIndex].avatar_url || `https://images.unsplash.com/photo-${profiles[currentIndex].gender === 'woman' ? '1494790108377-be9c29b29330' : '1500648767791-00dcc994a43e'}?q=80&w=800&auto=format&fit=crop`}
+                                src={profiles[currentIndex].avatar_url || undefined}
                                 alt={profiles[currentIndex].full_name ?? undefined}
                                 className="w-full h-full object-cover transition-transform duration-700 group-hover/img:scale-110"
                               />
@@ -624,7 +629,7 @@ export default function MatchesPage() {
               <div className="relative shrink-0">
                 <Avatar className="w-20 h-20 rounded-2xl ring-2 ring-primary/10 transition-all group-hover:ring-primary/40">
                   <AvatarImage 
-                    src={profile.avatar_url || `https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=400&auto=format&fit=crop`} 
+                    src={profile.avatar_url || undefined} 
                     className="object-cover"
                   />
                   <AvatarFallback className="bg-secondary font-black">{profile.full_name?.[0]}</AvatarFallback>

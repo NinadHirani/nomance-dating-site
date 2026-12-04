@@ -566,7 +566,7 @@ export default function SocialPage() {
         setIsCreatingPost(false);
         toast.success("Your aura has been shared!");
       } catch (error: unknown) {
-        console.warn("Notice: Post saved to local feed:", error);
+        console.warn("Post insert failed, showing local copy:", error);
         const newPost = {
           id: `local-post-${Date.now()}`,
           user_id: user.id,
@@ -577,9 +577,9 @@ export default function SocialPage() {
           created_at: new Date().toISOString(),
           profiles: {
             id: user.id,
-            full_name: userProfile?.full_name || "Alex Rivers",
-            username: userProfile?.username || "alex_rivers",
-            avatar_url: userProfile?.avatar_url || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            full_name: userProfile?.full_name || user.full_name || "",
+            username: userProfile?.username || "",
+            avatar_url: userProfile?.avatar_url || "",
           }
         };
         setPosts(prev => [newPost, ...prev]);
@@ -648,7 +648,7 @@ export default function SocialPage() {
       toast.success("Moment shared!");
       fetchData();
     } catch (error: unknown) {
-      console.warn("Story fallback to local display:", error);
+      console.warn("Story upload failed, showing local copy:", error);
       const objectUrl = URL.createObjectURL(file);
       const newStory = {
         id: `story-${Date.now()}`,
@@ -659,8 +659,8 @@ export default function SocialPage() {
         created_at: new Date().toISOString(),
         profiles: {
           id: user.id,
-          full_name: userProfile?.full_name || "Alex Rivers",
-          avatar_url: userProfile?.avatar_url || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+          full_name: userProfile?.full_name || user.full_name || "",
+          avatar_url: userProfile?.avatar_url || "",
         }
       };
       setStories(prev => [{ user: newStory.profiles, items: [newStory] }, ...prev]);

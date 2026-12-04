@@ -479,7 +479,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
                   <ArrowLeft className="w-5 h-5" />
                 </Button>
                 <Avatar className="w-10 h-10 border border-primary/10">
-                  <AvatarImage src={matchInfo?.otherProfile?.avatar_url || `https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=200&auto=format&fit=crop`} />
+                  <AvatarImage src={matchInfo?.otherProfile?.avatar_url || undefined} />
                   <AvatarFallback className="bg-secondary text-primary">{matchInfo?.otherProfile?.full_name?.[0]}</AvatarFallback>
                 </Avatar>
                 <div>

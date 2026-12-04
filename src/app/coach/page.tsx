@@ -85,7 +85,7 @@ export default function CoachPage() {
           setCurrentBio("");
         } else {
           setProfile(profileData);
-          setCurrentBio(profileData.bio || defaultBio);
+          setCurrentBio(profileData.bio || "");
         }
       } catch (error: unknown) {
         console.warn("Coach fetch error:", error);
