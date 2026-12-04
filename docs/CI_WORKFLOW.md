@@ -7,7 +7,12 @@ On `86b431b` both runs are green (push `47371478825`, pull_request
 
 ## Pending: the Playwright e2e job
 
-The e2e job below is written but NOT in CI. Committing it needs a credential
+Status 4 Dec 2026: the e2e job is committed locally on
+feat/production-readiness-phase1 (top of the branch) and will reach CI on the
+next push; pushes are currently rejected by GitHub because the saved token
+still lacks the Workflows write permission, so it is NOT in CI yet.
+
+The e2e job below was written earlier. Committing it needs a credential
 with Workflows read/write (currently refused with HTTP 403 on both the
 contents API and the Git Data API), so it sits uncommitted in the local
 working tree of `.github/workflows/ci.yml` and, verbatim, here. Do not claim
