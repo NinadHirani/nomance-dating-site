@@ -327,3 +327,35 @@ Delivered on `feat/production-readiness-phase1` (commits 7af324b, 4644fa0, 6bcc0
   `86b431b` (failures at `711668c` were the same missing-module cause).
 - The e2e CI job is authored but not committed: blocked on the Workflows
   permission; see docs/CI_WORKFLOW.md and docs/PRODUCTION_CHECKLIST.md.
+
+## Phase 7 addendum: event_type audit (4 Dec 2026)
+
+Finding: the events page renders events in three tabs that filter on exact
+`event_type` values (`meetup`, `speed_dating`, `interest_room`). A row with any
+other `event_type` value is discoverable by no tab: it is invisible on the
+events page, though its deep link still opens (the detail page does not branch
+on `event_type`).
+
+Entry points checked:
+- Create-event form (`src/app/events/page.tsx`): the type select offers only
+  the three values, so the UI cannot produce an unknown type.
+- Schema: `migration/consolidated-database-setup.sql` defines `event_type TEXT
+  DEFAULT 'meetup'` with NO check constraint, and its own comment names a
+  FOURTH value, `online`, alongside the three the UI renders. Any seed row,
+  manual insert, or authenticated Supabase insert using `online` (or any other
+  string) creates an event that renders nowhere.
+- API routes: none create events (client-side Supabase inserts only).
+- Badge rendering is guarded (unknown types skip the badge), so nothing
+  crashes; the event is silently unlisted.
+
+Options (product decision pending, no app change made):
+1. UI fallback (code-only): render unknown types in the first tab with a
+   generic badge. Smallest change, no SQL, no owner gate.
+2. DB check constraint in a future owner-approved migration
+   (`ALTER TABLE public.events ADD CONSTRAINT events_event_type_check CHECK
+   (event_type IN ('meetup','speed_dating','interest_room'))`) plus aligning
+   the schema comment (retire `online`). Owner-gated.
+3. Document only, accept the current behavior.
+
+Recommendation: option 1 now (code-only, reversible), option 2 folded into the
+next owner-gated migration round.
