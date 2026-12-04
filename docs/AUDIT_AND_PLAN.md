@@ -29,7 +29,12 @@ fabricates a local `demo-match-<timestamp>` "mutual match" row.
 
 **D3. Storage RLS is anonymous-writable.** `migration/consolidated-database-setup.sql`
 creates "Anyone can upload posts/stories/profile photos/avatars" policies with no
-auth check: any anonymous visitor can upload into all four public buckets.
+auth check: any anonymous visitor can upload into all four public buckets. App upload
+layouts verified in code: posts bucket stores "posts/<user.id>/...", stories bucket
+"stories/<user.id>/...", profile_photos "<user.id>/..."; no code writes to the
+avatars bucket. Ownership policies must match these exact layouts (the first hardening
+draft assumed user-first paths everywhere and would have broken posts/stories uploads;
+fixed in v2 with layout preflight aborts).
 
 **D4. Notifications insert policy is `WITH CHECK (true)`** (also `quality_score_log`),
 so any client can write notifications (or score logs) to any user.
@@ -88,7 +93,13 @@ missing silently.
 - Fix D2 for the messages list and the matches-page fabricated mutual match.
 - Sanitize + cap message content; set delivered_at on receipt (not on send).
 - Add `migration/phase1-security-hardening.sql` covering D3/D4/D6/D7 (running it in
-  production requires owner approval).
+  production requires owner approval): fail-safe and rerunnable. It aborts with an
+  actionable exception when duplicate match pairs/self-matches exist, when unexpected
+  anonymous INSERT policies exist, or when existing storage objects do not follow the
+  app's actual upload layouts (posts: "posts/<uid>/...", stories: "stories/<uid>/...",
+  profile_photos: "<uid>/..."); it never deletes or merges data. Duplicate review is a
+  separate read-only script, `migration/phase1-match-dedup-review.sql`; remediation is
+  a reviewed manual step.
 - Acceptance: build + lint green; a real authenticated user opening
   /messages/<demo-id> sees an unavailable state, never demo data; guest mode still
   fully works; no auto-replies outside demo mode.
