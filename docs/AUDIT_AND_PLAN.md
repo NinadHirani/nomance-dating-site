@@ -348,7 +348,12 @@ Entry points checked:
 - Badge rendering is guarded (unknown types skip the badge), so nothing
   crashes; the event is silently unlisted.
 
-Options (product decision pending, no app change made):
+Update (4 Dec 2026, ~23:30 IST): option 1 is IMPLEMENTED (eventMatchesTab in
+src/lib/events-rooms.ts; 'online' now renders in the default tab with its
+existing 'Virtual Event' badge). Unit + mocked-E2E coverage added. Options 2
+and 3 remain the owner's product call.
+
+Original options:
 1. UI fallback (code-only): render unknown types in the first tab with a
    generic badge. Smallest change, no SQL, no owner gate.
 2. DB check constraint in a future owner-approved migration
