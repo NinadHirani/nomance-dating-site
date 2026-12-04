@@ -197,25 +197,55 @@ ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEF
 ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES public.profiles(id) ON DELETE CASCADE;
 ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
 
--- PRIVACY MODEL (security review, 4 Dec 2026):
+-- PRIVACY MODEL (security review round 2, 4 Dec 2026):
 -- rooms DO carry invite_only, so a blanket world-readable room policy would
 -- expose private rooms' existence and metadata to everyone, including anon.
 -- Reads are restricted: open rooms stay publicly listed (the community page
 -- browses them), invite-only rooms are visible only to their creator and
--- their members. Membership rows of invite-only rooms are likewise hidden
--- from non-members. There is no invite/invitation table in the product yet,
--- so a restrictive JOIN policy for invite-only rooms is provided commented
--- out: enabling it before the UI hides the join button for such rooms would
--- strand users, and it needs a product decision first.
+-- their members, and membership rows of invite-only rooms are hidden from
+-- non-members while every user can always read their OWN membership row.
+--
+-- The checks live in SECURITY DEFINER helper functions on purpose: policies
+-- that subquery the other table directly (rooms -> room_members -> rooms)
+-- trigger Postgres' "infinite recursion detected in policy" abort at query
+-- time. Each helper is self-guarded (auth.uid() = p_user_id), so it can only
+-- ever answer "am *I* a member/creator" and cannot be called by anyone to
+-- probe someone else's membership, and it returns false for anonymous
+-- callers, so evaluating a policy can never fail for anon.
+
+CREATE OR REPLACE FUNCTION public.nomance_is_room_member(p_room_id uuid, p_user_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT auth.uid() IS NOT NULL AND auth.uid() = p_user_id
+    AND EXISTS (
+      SELECT 1 FROM public.room_members
+      WHERE room_id = p_room_id AND user_id = p_user_id
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.nomance_is_room_open(p_room_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT auth.uid() IS NOT NULL
+    AND EXISTS (
+      SELECT 1 FROM public.interest_rooms
+      WHERE id = p_room_id AND NOT COALESCE(invite_only, false)
+    );
+$$;
+
+CREATE OR REPLACE FUNCTION public.nomance_is_room_creator(p_room_id uuid, p_user_id uuid)
+RETURNS boolean LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public AS $$
+  SELECT auth.uid() IS NOT NULL AND auth.uid() = p_user_id
+    AND EXISTS (
+      SELECT 1 FROM public.interest_rooms
+      WHERE id = p_room_id AND created_by = p_user_id
+    );
+$$;
+
 DROP POLICY IF EXISTS "Anyone can read rooms" ON public.interest_rooms;
 CREATE POLICY "Rooms are readable per privacy" ON public.interest_rooms FOR SELECT
   USING (
     NOT COALESCE(invite_only, false)
     OR created_by = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM public.room_members m
-      WHERE m.room_id = interest_rooms.id AND m.user_id = auth.uid()
-    )
+    OR public.nomance_is_room_member(id, auth.uid())
   );
 DROP POLICY IF EXISTS "Users can create rooms" ON public.interest_rooms;
 CREATE POLICY "Users can create rooms" ON public.interest_rooms FOR INSERT WITH CHECK (auth.uid() = created_by);
@@ -224,31 +254,49 @@ CREATE POLICY "Users can update their rooms" ON public.interest_rooms
   FOR UPDATE USING (auth.uid() = created_by) WITH CHECK (auth.uid() = created_by);
 
 -- Membership visibility follows the room's privacy (replaces the blanket
--- "Public room members are readable" from the base setup; own rows always
--- readable, the app only ever queries the caller's own memberships).
+-- "Public room members are readable" from the base setup). First clause is
+-- the reviewer-mandated self-membership read: a user can always see their
+-- own membership row, including in an invite-only room; other members of an
+-- invite-only room stay hidden.
 DROP POLICY IF EXISTS "Public room members are readable" ON public.room_members;
 CREATE POLICY "Room membership visibility follows room privacy" ON public.room_members FOR SELECT
   USING (
     user_id = auth.uid()
-    OR EXISTS (
-      SELECT 1 FROM public.interest_rooms r
-      WHERE r.id = room_members.room_id AND NOT COALESCE(r.invite_only, false)
-    )
-    OR EXISTS (
-      SELECT 1 FROM public.interest_rooms r
-      WHERE r.id = room_members.room_id AND r.created_by = auth.uid()
-    )
+    OR public.nomance_is_room_open(room_id)
+    OR public.nomance_is_room_creator(room_id, auth.uid())
   );
 
--- PENDING PRODUCT DECISION (do not enable without UI support):
--- CREATE POLICY "Only the creator can seed an invite-only room" ON public.room_members
---   FOR INSERT WITH CHECK (
---     auth.uid() = user_id
---     AND (
---       NOT EXISTS (SELECT 1 FROM public.interest_rooms r WHERE r.id = room_members.room_id AND COALESCE(r.invite_only, false))
---       OR EXISTS (SELECT 1 FROM public.interest_rooms r WHERE r.id = room_members.room_id AND r.created_by = auth.uid())
---     )
---   );
+-- Membership writes, ACTIVE (no longer a commented draft): authenticated
+-- users may join rooms that are open to everyone; an invite-only room can
+-- only be seeded by its creator (there is no invitation table yet, so the
+-- creator shares the room while signed in and membership grows from
+-- self-joins of people who can see it). Non-members never see invite-only
+-- rooms under the SELECT policy above, so the join button in the UI cannot
+-- strand anyone on a room they cannot join. Delete stays self-only (leave).
+DROP POLICY IF EXISTS "Users can join rooms" ON public.room_members;
+CREATE POLICY "Users join open rooms; creators seed theirs" ON public.room_members FOR INSERT
+  WITH CHECK (
+    auth.uid() = user_id
+    AND (
+      public.nomance_is_room_open(room_id)
+      OR public.nomance_is_room_creator(room_id, auth.uid())
+    )
+  );
+DROP POLICY IF EXISTS "Users can leave rooms" ON public.room_members;
+CREATE POLICY "Users can leave their rooms" ON public.room_members FOR DELETE
+  USING (auth.uid() = user_id);
+
+-- Event participation: restated explicitly so both drifted setup files
+-- converge on the same contract. Writes are self-join/self-leave only (no
+-- broad open INSERT); SELECT stays public-read because participant lists are
+-- part of the public events feed (documented product decision, revisit if
+-- private events are added).
+DROP POLICY IF EXISTS "Public event participants are readable" ON public.event_participants;
+CREATE POLICY "Public event participants are readable" ON public.event_participants FOR SELECT USING (true);
+DROP POLICY IF EXISTS "Users can join events" ON public.event_participants;
+CREATE POLICY "Users can join events" ON public.event_participants FOR INSERT WITH CHECK (auth.uid() = user_id);
+DROP POLICY IF EXISTS "Users can leave events" ON public.event_participants;
+CREATE POLICY "Users can leave events" ON public.event_participants FOR DELETE USING (auth.uid() = user_id);
 
 -- Membership tables (app inserts into both; keep app contract, idempotent)
 ALTER TABLE public.event_participants ADD COLUMN IF NOT EXISTS event_id UUID REFERENCES public.events(id) ON DELETE CASCADE;

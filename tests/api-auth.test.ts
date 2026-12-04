@@ -55,16 +55,66 @@ describe("bindProfileUserId (identity binding)", () => {
   });
 });
 
-describe("clientIdentifier", () => {
-  it("uses the first x-forwarded-for entry (edge-observed client IP)", () => {
+describe("clientIdentifier (IP trust model)", () => {
+  it("prefers the Vercel platform header (edge-set, caller cannot prepend)", () => {
     expect(
-      clientIdentifier(fakeRequest({ headers: { "x-forwarded-for": "1.2.3.4, 5.6.7.8" } }))
+      clientIdentifier(fakeRequest({ headers: { "x-vercel-forwarded-for": "1.2.3.4, 5.6.7.8" } }))
     ).toBe("1.2.3.4");
   });
 
-  it("falls back to x-real-ip, then the shared 'unknown' bucket", () => {
+  it("ignores caller-supplied x-forwarded-for when the platform header is present", () => {
+    expect(
+      clientIdentifier(
+        fakeRequest({
+          headers: {
+            "x-vercel-forwarded-for": "9.9.9.9",
+            "x-forwarded-for": "6.6.6.6, 7.7.7.7",
+          },
+        })
+      )
+    ).toBe("9.9.9.9");
+  });
+
+  it("falls back to x-real-ip (also edge-set on Vercel)", () => {
     expect(clientIdentifier(fakeRequest({ headers: { "x-real-ip": "9.9.9.9" } }))).toBe("9.9.9.9");
-    expect(clientIdentifier(fakeRequest())).toBe("unknown");
+  });
+
+  it("fails closed without a trusted chain: every x-forwarded-for lands in the shared bucket", () => {
+    // Regression for the rotation attack: leading caller-supplied values must
+    // NOT mint unlimited identities when no trusted proxy chain is verified.
+    for (const xff of ["1.1.1.1", "2.2.2.2", "1.1.1.1, 9.9.9.9", "3.3.3.3, 9.9.9.9"]) {
+      expect(clientIdentifier(fakeRequest({ headers: { "x-forwarded-for": xff } }))).toBe("untrusted");
+    }
+  });
+
+  it("with a configured trusted chain, leading caller values cannot change the identity", () => {
+    const prev = process.env.NOMANCE_TRUSTED_PROXY_COUNT;
+    process.env.NOMANCE_TRUSTED_PROXY_COUNT = "1";
+    try {
+      // The rightmost entry is the one the trusted proxy appended; rotating
+      // the caller-supplied leading value changes nothing.
+      expect(clientIdentifier(fakeRequest({ headers: { "x-forwarded-for": "1.1.1.1, 9.9.9.9" } }))).toBe("9.9.9.9");
+      expect(clientIdentifier(fakeRequest({ headers: { "x-forwarded-for": "2.2.2.2, 9.9.9.9" } }))).toBe("9.9.9.9");
+      expect(clientIdentifier(fakeRequest({ headers: { "x-forwarded-for": "3.3.3.3, 9.9.9.9" } }))).toBe("9.9.9.9");
+      // Fewer entries than the trusted count cannot be attributed -> fail closed.
+      expect(clientIdentifier(fakeRequest({ headers: { "x-forwarded-for": "5.5.5.5" } }))).toBe("untrusted");
+    } finally {
+      if (prev === undefined) delete process.env.NOMANCE_TRUSTED_PROXY_COUNT;
+      else process.env.NOMANCE_TRUSTED_PROXY_COUNT = prev;
+    }
+  });
+
+  it("rotation cannot evade the limit: spoofed headers share one bucket", () => {
+    sweepRateLimits();
+    const r1 = enforceRateLimit(
+      fakeRequest({ headers: { "x-forwarded-for": "1.1.1.1" } }), "rot", 1, 60000
+    );
+    expect(r1).toBeNull();
+    const r2 = enforceRateLimit(
+      fakeRequest({ headers: { "x-forwarded-for": "2.2.2.2" } }), "rot", 1, 60000
+    );
+    expect(r2).not.toBeNull();
+    expect(r2!.status).toBe(429);
   });
 });
 

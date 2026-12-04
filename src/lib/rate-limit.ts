@@ -74,26 +74,51 @@ export function sweepRateLimits(now: number = Date.now()): void {
 
 // Client identity for IP-based limits.
 //
-// TRUSTED-PROXY ASSUMPTION: this app is served behind the platform edge
-// (Vercel), which sets x-forwarded-for / x-real-ip to the real connecting
-// address before the request reaches the route. The FIRST x-forwarded-for
-// entry is therefore the edge-observed client IP, and a client-supplied value
-// cannot displace it there. DO NOT rely on this where client headers pass
-// through verbatim (a bare reverse proxy without header sanitization): a
-// caller could rotate a spoofed x-forwarded-for per request and evade every
-// IP-based limit. Verify the proxy's header behavior before trusting IP
-// limits in any new deployment environment.
+// TRUST MODEL, verified against Vercel's own docs
+// (vercel.com/docs/headers/request-headers, read Dec 2026):
+//   "If you are trying to use Vercel behind a proxy, we currently overwrite
+//    the X-Forwarded-For header and do not forward external IPs. This
+//    restriction is in place to prevent IP spoofing."
+// On Vercel (the deployment target of this app) the edge therefore strips any
+// caller-supplied x-forwarded-for before our code runs, and
+// x-vercel-forwarded-for is the platform's own copy ("identical to the
+// x-forwarded-for header"). We prefer that Vercel-specific header, then
+// x-real-ip, then x-forwarded-for; on Vercel all three are edge-set and a
+// caller cannot prepend entries to rotate identities.
 //
-// Requests with no usable IP header share the single "unknown" bucket: that
-// is deliberately fail-closed (they get limited collectively) rather than
-// letting a header-less caller mint unlimited fresh identities.
+// OUTSIDE a trusted edge (local dev, self-hosting), NO proxy chain is trusted
+// by default and the function FAILS CLOSED: every such caller shares the
+// single "untrusted" bucket, so a spoofable header can never mint unlimited
+// identities. A deployment that has verified its own trusted chain can opt in
+// by setting NOMANCE_TRUSTED_PROXY_COUNT=n (the number of proxies between the
+// client and this app that overwrite/append x-forwarded-for); the client IP
+// is then the entry n hops from the right, which leading caller-supplied
+// values cannot displace.
 export function clientIdentifier(request: {
   headers: { get(name: string): string | null };
 }): string {
-  const forwarded = request.headers.get("x-forwarded-for");
-  if (forwarded) {
-    const first = forwarded.split(",")[0].trim();
-    if (first) return first;
+  const vercel = firstEntry(request.headers.get("x-vercel-forwarded-for"));
+  if (vercel) return vercel;
+  const real = firstEntry(request.headers.get("x-real-ip"));
+  if (real) return real;
+
+  const chain = (request.headers.get("x-forwarded-for") ?? "")
+    .split(",")
+    .map((v) => v.trim())
+    .filter(Boolean);
+  const trusted = trustedProxyCount();
+  if (trusted > 0 && chain.length > trusted) {
+    return chain[chain.length - trusted];
   }
-  return request.headers.get("x-real-ip") || "unknown";
+  return "untrusted";
+}
+
+function firstEntry(header: string | null): string | null {
+  const first = header?.split(",")[0].trim();
+  return first || null;
+}
+
+function trustedProxyCount(): number {
+  const raw = Number(process.env.NOMANCE_TRUSTED_PROXY_COUNT);
+  return Number.isInteger(raw) && raw > 0 ? raw : 0;
 }

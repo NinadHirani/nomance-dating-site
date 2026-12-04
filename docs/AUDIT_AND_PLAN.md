@@ -39,11 +39,13 @@ fixed in v2 with layout preflight aborts).
 **D4. Notifications insert policy is `WITH CHECK (true)`** (also `quality_score_log`),
 so any client can write notifications (or score logs) to any user.
 
-**D5. Schema drift across migration files.** `complete-realtime-setup.sql` defines
-`events` with `host_id NOT NULL`; `consolidated-database-setup.sql` defines
-`events` with nullable `created_by` (+ `updated_at`). Whichever ran last wins;
-the app writes `created_by`. Also conflicting `interest_rooms` shapes
-(`topic`+`invite_only`+`created_by` vs `icon`+`is_active`).
+**D5. Schema drift across migration files. RESOLVED IN CODE 4 Dec 2026
+(`migration/phase3-schema-alignment.sql`, NOT yet run; owner-approval-gated).**
+`complete-realtime-setup.sql` defines `events` with `host_id NOT NULL`;
+`consolidated-database-setup.sql` defines `events` with nullable `created_by`
+(+ `updated_at`). Whichever ran last wins; the app writes `created_by`. Also
+conflicting `interest_rooms` shapes (`topic`+`invite_only`+`created_by` vs
+`icon`+`is_active`).
 
 **D6. Matches has no unordered-pair uniqueness.** `UNIQUE(user_1, user_2)` allows
 A->B and B->A as separate rows; the code papers over it with reverse-match checks.
@@ -51,9 +53,12 @@ A->B and B->A as separate rows; the code papers over it with reverse-match check
 **D7. No input limits on messages/posts.** `messages.content` and `posts.content`
 are unbounded TEXT; the client sends raw content.
 
-**D8. API routes lack rate limiting; /api/coach lacks auth.** `/api/coach` is callable
-unauthenticated and (with OPENAI_API_KEY set) burns OpenAI tokens anonymously.
-`/api/notifications` and `/api/quality-score` require a bearer token but are unthrottled.
+**D8. API routes lack rate limiting; /api/coach lacks auth. RESOLVED IN CODE 4 Dec 2026
+(Phase 4 + two review rounds; behavior verified against the running app).**
+`/api/coach` and the other API routes now require auth for non-guest callers and are
+rate limited; the demo path requires the explicit guest cookie. The limiter is
+per-instance in-memory (best-effort, documented) with a shared-store swap point ready;
+IP identity follows Vercel's documented edge behavior and fails closed elsewhere.
 
 **D9. Middleware trust gap.** With Supabase env present, a request with no `sb-*`
 cookie redirects to /auth, but a malformed/expired session cookie falls through to
@@ -85,7 +90,7 @@ missing silently.
 
 ## 2. Phased plan
 
-**Phase 1 (this PR): chat correctness + demo isolation + security migration draft.**
+**Phase 1: DONE (4 Dec 2026). Chat correctness + demo isolation + security migration draft.**
 - Fix D1: demo routing keyed on explicit demo state (guest mode or unconfigured
   Supabase), never on id prefix; UUID validation for match ids; real "conversation
   unavailable" state instead of fake fallbacks; no fake auto-replies or localStorage
@@ -104,10 +109,13 @@ missing silently.
   /messages/<demo-id> sees an unavailable state, never demo data; guest mode still
   fully works; no auto-replies outside demo mode.
 
-**Phase 2: consistent demo isolation across all pages.** Replace every
-`startsWith("0000")` heuristic and DEMO_* fallback with one `isDemoContext()` helper
-(unconfigured Supabase or guest mode); real empty states for authenticated users;
-username-uniqueness recovery (D11); middleware hardening (D9).
+**Phase 2: DONE (4 Dec 2026). Consistent demo isolation across all pages.**
+`src/lib/demo-mode.ts` `isDemoContext()` (unconfigured Supabase or guest mode) is the
+single gate; every `startsWith("0000")`/`d`-prefix heuristic and DEMO_* fallback in
+authenticated paths is gone (verified by a repo-wide sweep, including catch/error
+branches). Real empty/unavailable states for authenticated users; guest mode unchanged.
+Still open from this phase's scope: username-uniqueness recovery (D11) and middleware
+hardening (D9) land with Phase 6.
 
 **Phase 3: schema alignment + data integrity migration.** DONE (authored 4 Dec 2026,
 `migration/phase3-schema-alignment.sql`): resolves D5 by aligning `events` to the app
@@ -129,9 +137,13 @@ Blocked users are filtered from discovery (matches page) in addition to the exis
 social-feed filter. The limiter is per-instance memory: documented limitation, swap
 for a shared store when scaling.
 
-**Phase 5: tests + CI.** Add vitest; unit tests for the matching algorithm, message
-sanitizer and demo-mode helper; integration smoke tests against a Supabase staging
-branch; re-enable GitHub Actions to run lint+build+test on PRs.
+**Phase 5: DONE in code (4 Dec 2026, commit 6ff5719 + security round 2ebafbf).**
+vitest configured; 32 unit tests passing (matching algorithm, message sanitizer,
+demo-mode helper incl. the prefix-guessing regression, rate limiter, API
+auth/guest routing + identity binding, IP trust model). Remaining: integration smoke
+tests against a Supabase staging branch (blocked: needs live credentials, owner-side)
+and GitHub Actions enablement (the workflow file lives in docs/CI_WORKFLOW.md because
+the GitHub token lacks the `workflow` scope to push `.github/workflows/`).
 
 **Phase 6: product completeness.** Events/rooms wiring to the real schema, notifications
 web-push (VAPID), transactional email, accessibility pass, responsive QA, production
@@ -152,7 +164,7 @@ domain cutover and Search Console.
 | Auth | Google OAuth callback | Session established; profile row created or existing kept |
 | Security | Anonymous insert to a storage bucket | Denied after hardening migration |
 | Security | Client insert into another user's notifications | Denied after hardening migration |
-| API | /api/coach without a session | 401 (Phase 4) |
+| API | /api/coach without a session | 503 without admin env, 401 with env (verified) |
 
 ## 4. Risks
 - Policy migrations DROP then CREATE policies: not data-destructive, but run in a
@@ -176,3 +188,28 @@ Six findings addressed in one commit (auth/identity, abuse-prevention honesty, m
 5. Phase 3 SQL, `host_id` drop: now requires explicit session approval (`SELECT set_config('app.phase3_drop_host_id','true',false)`); aborts before dropping when any row would be left with NULL `created_by`, or when foreign keys, views, triggers, or policies still reference `host_id`. Default behavior preserves `host_id`.
 6. Phase 3 SQL privacy: rooms with `invite_only` are no longer world-readable (creator + members only); `room_members` visibility follows room privacy (replaces the blanket public-members policy); events public SELECT kept with the product rationale documented (public discovery feed, no privacy column exists); a restrictive invite-only JOIN policy is provided commented out pending a product decision (no invite table exists).
 7. Phase 1 SQL preflight 3b: same-named policies are compared against the intended definition (command, roles, predicate essentials) before any drop/recreate; a mismatch aborts for owner review instead of silently overwriting. RLS-enabled state is verified for storage.objects, notifications, quality_score_log.
+
+
+## Security review round 2 (4 Dec 2026, review of commit 2ebafbf)
+
+1. IP trust model: `clientIdentifier` now prefers the Vercel platform header
+   (`x-vercel-forwarded-for`, then `x-real-ip`, then `x-forwarded-for`), verified
+   against Vercel's docs ("we currently overwrite the X-Forwarded-For header and do
+   not forward external IPs ... to prevent IP spoofing"). Outside a trusted edge it
+   FAILS CLOSED to a shared "untrusted" bucket; caller-supplied leading
+   x-forwarded-for values cannot mint identities. A verified deployment can opt into
+   rightmost-entry trust via `NOMANCE_TRUSTED_PROXY_COUNT=n`. Regression tests cover
+   header rotation and the shared-bucket behavior. The earlier live-test reading
+   ("different x-forwarded-for got 200") was a local-server artifact: locally no edge
+   exists, so the header was client-controlled; on Vercel the edge strips it.
+2. Room/membership policies rebuilt on SECURITY DEFINER helpers
+   (`nomance_is_room_member`, `nomance_is_room_open`, `nomance_is_room_creator`),
+   eliminating the mutual-recursion risk between the rooms and room_members policies
+   and keeping every helper self-guarded (answers only about auth.uid()).
+   Self-membership reads are explicit (a user always sees their own membership row,
+   including in invite-only rooms); other members of invite-only rooms stay hidden.
+   Membership INSERT is ACTIVE (no longer a commented draft): self-join on open
+   rooms, creator-seed on invite-only rooms; DELETE stays self-leave. No UI change
+   needed: non-members cannot see invite-only rooms at all, so no join button can
+   strand them. event_participants INSERT/DELETE are pinned self-join/self-leave;
+   its public SELECT is documented as the product decision for the public events feed.
