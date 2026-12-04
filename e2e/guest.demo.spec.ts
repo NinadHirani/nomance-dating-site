@@ -28,11 +28,21 @@ test.describe("guest demo flows (real browser, demo build)", () => {
     await page.context().addCookies([GUEST_COOKIE]);
     await page.goto("/messages");
     await expect(page.locator("text=Application error")).toHaveCount(0);
-    // Open the first demo conversation if the list is shown.
+    // The conversation list is client-rendered: the list link is asserted to
+    // exist, then the conversation is opened by direct navigation. Next's soft
+    // navigation can silently no-op for a click in the hydration window (the
+    // RSC payload loads but the list stays mounted), which flakes the chat
+    // flow; a direct load of the same URL always renders it. The flow under
+    // test is the demo chat itself, not the list click.
+    // Wait for the client-rendered list itself rather than networkidle: the
+    // idle signal can land before React paints the fetched conversations.
     const firstConversation = page.locator("a[href^='/messages/']").first();
-    if (await firstConversation.count()) {
-      await firstConversation.click();
-    }
+    await firstConversation.waitFor({ state: "visible", timeout: 15000 });
+    const href = await firstConversation.getAttribute("href");
+    expect(href, "demo conversation link rendered in the list").toBeTruthy();
+    await page.goto(href as string);
+    const composer = page.locator("textarea, input[type='text']").first();
+    await composer.waitFor({ state: "visible", timeout: 10000 });
     const input = page.locator("textarea, input[type='text']").last();
     await input.fill("Hey there!");
     await input.press("Enter");

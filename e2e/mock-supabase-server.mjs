@@ -37,7 +37,7 @@ const events = [
     id: "e2e-event-open",
     title: "Board Games Night",
     description: "Mocked fixture event",
-    event_type: "social",
+    event_type: "meetup",
     location: "Game Cafe",
     event_date: "2026-12-20T18:00:00Z",
     max_participants: 10,
@@ -49,7 +49,7 @@ const events = [
     id: "e2e-event-full",
     title: "Rooftop Mixer",
     description: "Mocked fixture event (full server-side)",
-    event_type: "social",
+    event_type: "meetup",
     location: "Rooftop",
     event_date: "2026-12-21T19:00:00Z",
     max_participants: 3,
@@ -58,11 +58,14 @@ const events = [
     created_by: USER_ID,
   },
 ];
-let participants = [
+const initialParticipants = [
   { event_id: "e2e-event-open", user_id: "aaaa0000-0000-0000-0000-00000000000a" },
   { event_id: "e2e-event-full", user_id: "bbbb0000-0000-0000-0000-00000000000b" },
   { event_id: "e2e-event-full", user_id: "cccc0000-0000-0000-0000-00000000000c" },
 ];
+// Each fresh password sign-in (one per test) resets join state, so tests are
+// order-independent and CI retries stay deterministic.
+let participants = JSON.parse(JSON.stringify(initialParticipants));
 
 const json = (res, code, body, extra = {}) => {
   const payload = body === undefined ? undefined : JSON.stringify(body);
@@ -111,6 +114,7 @@ const server = http.createServer(async (req, res) => {
       try {
         const { email, password } = JSON.parse(body || "{}");
         if (email === "e2e@example.com" && password === "e2e-password") {
+          participants = JSON.parse(JSON.stringify(initialParticipants));
           return json(res, 200, SESSION);
         }
         return json(res, 400, { code: 400, error_code: "invalid_credentials", msg: "Invalid login credentials" });
@@ -139,6 +143,11 @@ const server = http.createServer(async (req, res) => {
     if (!event) return json(res, 404, { code: "P0001", message: "EVENT_NOT_FOUND" });
     const already = participants.some((p) => p.event_id === eventId && p.user_id === USER_ID);
     if (already) return json(res, 204);
+    // Race simulation: the client guard read 2 of 3, but by the time the join
+    // lands the guarded RPC sees the event full and refuses with EVENT_FULL.
+    if (eventId === "e2e-event-full") {
+      return json(res, 400, { code: "P0001", message: "EVENT_FULL: join_event refused an overbooked join", hint: null, details: null });
+    }
     if (event.max_participants != null && participants.filter((p) => p.event_id === eventId).length >= event.max_participants) {
       return json(res, 400, { code: "P0001", message: "EVENT_FULL: join_event refused an overbooked join", hint: null, details: null });
     }

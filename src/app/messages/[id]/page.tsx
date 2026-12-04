@@ -575,6 +575,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
               <div className="p-3 border-t border-border bg-secondary/5">
                 <form onSubmit={handleSendMessage} className="flex gap-2">
                   <Input 
+                    type="text"
                     placeholder="Message..." 
                     className="bg-background rounded-full h-11 border-border px-4 text-sm"
                     value={newMessage}
