@@ -1,9 +1,13 @@
 # Production checklist (owner gates)
 
-Status as of 4 Dec 2026: branch `feat/production-readiness-phase1` (PR #1,
-head `86b431b`), CI green on lint, typecheck, unit tests, and build. Nothing
-below has been executed: no merge, no deploy, no migration run against any
-database. This file is the hand-off; every step needs the owner.
+Status as of 4 Dec 2026, 11:40 PM IST: branch `feat/production-readiness-phase1`
+(PR #1, head `3286353`), CI green on lint, typecheck, unit tests, and build
+(runs 47393580272 push / 47393586836 PR). Playwright E2E is NOT in GitHub CI:
+the saved fine-grained PAT still lacks Workflows read/write (probe re-confirmed
+at 11:35 PM IST), so the e2e job stays committed locally on branch
+`e2e-workflow-pending` and unpushed. Everything else on this page remains
+owner-gated. Nothing below has been executed: no merge, no deploy, no migration
+run against any database. This file is the hand-off; every step needs the owner.
 
 ## 1. GitHub credential (unblocks the E2E CI job)
 
