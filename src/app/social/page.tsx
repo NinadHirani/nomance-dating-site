@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { DEMO_POSTS, DEMO_STORIES } from "@/lib/demo-data";
 import { Button } from "@/components/ui/button";
@@ -176,9 +177,10 @@ export default function SocialPage() {
     };
 
     const fetchData = async () => {
+    let activeUser: CurrentUser | null = null;
     try {
       setLoading(true);
-      const activeUser = await getActiveUser();
+      activeUser = await getActiveUser();
 
       if (!activeUser) {
         router.push("/auth");
@@ -187,7 +189,7 @@ export default function SocialPage() {
 
       setUser(activeUser);
 
-      if (!isSupabaseConfigured() || activeUser.id.startsWith("0000")) {
+      if (isDemoContext(activeUser)) {
         // Offline / Demo Mode
         setPosts(DEMO_POSTS);
         const demoGrouped = (DEMO_STORIES as StoryRow[]).reduce<Record<string, StoryGroup>>((acc, story) => {
@@ -225,7 +227,7 @@ export default function SocialPage() {
         .select("blocked_id, blocker_id")
         .or(`blocker_id.eq.${activeUser.id},blocked_id.eq.${activeUser.id}`);
       
-      const blockedUserIds = blocks?.map(b => b.blocker_id === activeUser.id ? b.blocked_id : b.blocker_id) || [];
+      const blockedUserIds = blocks?.map(b => b.blocker_id === activeUser?.id ? b.blocked_id : b.blocker_id) || [];
 
       const { data: postsData, error: postsError } = await supabase
         .from("posts")
@@ -245,7 +247,9 @@ export default function SocialPage() {
         `)
         .order("created_at", { ascending: false });
 
-      let filteredPosts = (postsData && postsData.length > 0) ? postsData : DEMO_POSTS;
+      // Real users get a genuinely empty feed when nothing is stored; demo
+      // content is demo-only.
+      let filteredPosts = (postsData && postsData.length > 0) ? postsData : (isDemoContext(activeUser) ? DEMO_POSTS : []);
       if (skippedIds.length > 0) {
         filteredPosts = filteredPosts.filter(p => !skippedIds.includes(p.id));
       }
@@ -261,7 +265,7 @@ export default function SocialPage() {
         .gt("expires_at", new Date().toISOString())
         .order("created_at", { ascending: true });
 
-      const rawStories = (storiesData && storiesData.length > 0) ? storiesData : DEMO_STORIES;
+      const rawStories = (storiesData && storiesData.length > 0) ? storiesData : (isDemoContext(activeUser) ? DEMO_STORIES : []);
       const groupedStories = (rawStories as StoryRow[]).reduce<Record<string, StoryGroup>>((acc, story) => {
         if (!acc[story.user_id]) {
           acc[story.user_id] = {
@@ -276,7 +280,8 @@ export default function SocialPage() {
       setStories(Object.values(groupedStories));
 
     } catch (error: unknown) {
-      console.warn("Fetch social fallback to demo:", error);
+      console.warn("Fetch social error:", error);
+      if (isDemoContext(activeUser)) {
       setPosts(DEMO_POSTS);
       const demoGrouped = (DEMO_STORIES as StoryRow[]).reduce<Record<string, StoryGroup>>((acc, story) => {
         if (!acc[story.user_id]) {
@@ -289,6 +294,11 @@ export default function SocialPage() {
         return acc;
       }, {});
       setStories(Object.values(demoGrouped));
+      } else {
+        setPosts([]);
+        setStories([]);
+        toast.error("Couldn't load your feed. Please try again.");
+      }
     } finally {
       setLoading(false);
     }
@@ -344,7 +354,7 @@ export default function SocialPage() {
       // Update like count locally immediately
       setPosts(prev => prev.map(p => p.id === postId ? { ...p, likes_count: (p.likes_count || 0) + 1 } : p));
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         toast.success("Spark sent! ✨");
         return;
       }
@@ -383,7 +393,7 @@ export default function SocialPage() {
       const file = e.target.files?.[0];
       if (!file || !user) return;
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         const objectUrl = URL.createObjectURL(file);
         setNewPostImage(objectUrl);
         setNewPostMediaType(getMediaType(file));
@@ -435,7 +445,7 @@ export default function SocialPage() {
 
       setSendingStoryReply(true);
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         setStoryReply("");
         setSelectedStory(null);
         toast.success("Reply sent to match!");
@@ -496,7 +506,7 @@ export default function SocialPage() {
         return;
       }
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         const newPost = {
           id: `local-post-${Date.now()}`,
           user_id: user.id,
@@ -588,7 +598,7 @@ export default function SocialPage() {
 
     const mediaType = getMediaType(file);
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       const objectUrl = URL.createObjectURL(file);
       const newStory = {
         id: `story-${Date.now()}`,

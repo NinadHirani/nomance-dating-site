@@ -4,6 +4,7 @@ import type { PostRow, ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser } from "@/lib/auth-helper";
 import { DEMO_PROFILES, DEMO_POSTS } from "@/lib/demo-data";
 import { Navbar } from "@/components/navbar";
@@ -105,8 +106,9 @@ export default function PublicProfilePage() {
         return;
       }
 
-      // If offline/demo mode or demo profile
-      if (!isSupabaseConfigured() || profile.id.startsWith("d") || profile.id.startsWith("0000")) {
+      // Demo mode is explicit only; never guess from the profile id (a real
+      // UUID can start with any hex character, including "d").
+      if (isDemoContext(activeUser)) {
         toast.success(`Spark sent to ${profile.full_name || "match"}! ✨`);
         return;
       }

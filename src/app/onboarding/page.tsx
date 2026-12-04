@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -109,7 +110,7 @@ export default function OnboardingPage() {
     }
 
     try {
-      if (isSupabaseConfigured() && !user.id.startsWith("0000")) {
+      if (!isDemoContext(user)) {
         const { error } = await supabase
           .from("profiles")
           .upsert(profileData);

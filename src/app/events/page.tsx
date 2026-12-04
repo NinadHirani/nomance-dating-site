@@ -4,6 +4,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import type { EventRow, RoomRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -211,7 +212,7 @@ export default function EventsPage() {
   const handleJoinEvent = async (eventId: string) => {
     if (!user) return;
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       if (joinedEvents.includes(eventId)) {
         setJoinedEvents(prev => prev.filter(id => id !== eventId));
         toast.info("You've left the event");
@@ -255,7 +256,7 @@ export default function EventsPage() {
   const handleJoinRoom = async (roomId: string) => {
     if (!user) return;
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       if (joinedRooms.includes(roomId)) {
         setJoinedRooms(prev => prev.filter(id => id !== roomId));
         toast.info("You've left the room");
@@ -308,7 +309,7 @@ export default function EventsPage() {
 
     setCreatingEvent(true);
     try {
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         const localEvent = {
           id: `local-event-${Date.now()}`,
           ...newEvent,

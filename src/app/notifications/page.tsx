@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { LoadingScreen } from "@/components/loading-screen";
 import { Button } from "@/components/ui/button";
@@ -114,7 +115,7 @@ export default function NotificationsPage() {
 
       setUser(activeUser);
 
-      if (!isSupabaseConfigured() || activeUser.id.startsWith("0000")) {
+      if (isDemoContext(activeUser)) {
         setNotifications(SAMPLE_NOTIFS);
         setLoading(false);
         return;
@@ -147,7 +148,7 @@ export default function NotificationsPage() {
       )
     );
 
-    if (isSupabaseConfigured() && user && !user.id.startsWith("0000")) {
+    if (user && !isDemoContext(user)) {
       try {
         await supabase
           .from("notifications")
@@ -169,7 +170,7 @@ export default function NotificationsPage() {
     );
     toast.success("All notifications marked as read");
 
-    if (isSupabaseConfigured() && user && !user.id.startsWith("0000")) {
+    if (user && !isDemoContext(user)) {
       try {
         await supabase
           .from("notifications")

@@ -8,6 +8,7 @@ import { motion } from "framer-motion";
 import { LayoutGrid, MessageCircle, Heart, Users, Search, Bell } from "lucide-react";
 import { cn } from "@/lib/utils";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 
 export function Navbar() {
@@ -25,7 +26,7 @@ export function Navbar() {
         if (!activeUser) return;
         setUser(activeUser);
 
-        if (!isSupabaseConfigured() || activeUser.id.startsWith("0000")) {
+        if (isDemoContext(activeUser)) {
           setUnreadCount(1);
           setNotifCount(2);
           return;

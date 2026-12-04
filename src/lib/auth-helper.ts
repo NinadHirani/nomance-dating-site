@@ -1,4 +1,5 @@
 import { supabase } from "@/lib/supabase";
+import type { ProfileRow } from "@/types/models";
 
 export interface CurrentUser {
   id: string;
@@ -55,4 +56,27 @@ export async function getActiveUser(): Promise<CurrentUser | null> {
   }
 
   return null;
+}
+
+/**
+ * A truthful placeholder profile built from the authenticated identity only:
+ * no invented bio, values, photos, or stats. Use it for real users whose
+ * profile row does not exist yet (or cannot be read); demo data stays
+ * demo-only.
+ */
+export function minimalProfileFrom(user: CurrentUser): Partial<ProfileRow> & { id: string } {
+  return {
+    id: user.id,
+    username: "",
+    full_name: user.full_name ?? "",
+    bio: "",
+    intent: "life_partner",
+    gender: "other",
+    birth_date: "",
+    values: [],
+    avatar_url: user.avatar_url ?? "",
+    photos: [],
+    location_lat: null,
+    location_lng: null,
+  };
 }

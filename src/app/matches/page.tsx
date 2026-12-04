@@ -3,6 +3,7 @@
 import type { ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { rankProfiles } from "@/lib/matching";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { DEMO_PROFILES, DEMO_MATCHES } from "@/lib/demo-data";
@@ -194,7 +195,7 @@ export default function MatchesPage() {
         }
       }
 
-      if (mutualMatches.length === 0 && (!isSupabaseConfigured() || activeUser.is_guest)) {
+      if (mutualMatches.length === 0 && isDemoContext(activeUser)) {
         mutualMatches = DEMO_MATCHES.map(m => ({ id: m.id, profile: m.otherProfile }));
       }
       setMatches(mutualMatches);

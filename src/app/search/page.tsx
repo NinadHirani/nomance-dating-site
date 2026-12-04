@@ -3,7 +3,8 @@
 import type { ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
-import { getActiveUser } from "@/lib/auth-helper";
+import { isDemoContext } from "@/lib/demo-mode";
+import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { DEMO_PROFILES } from "@/lib/demo-data";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,9 +36,10 @@ export default function SearchPage() {
   const [selectedIntent, setSelectedIntent] = useState<string[]>(["dating", "serious", "casual"]);
 
   const fetchProfiles = async () => {
+    let activeUser: CurrentUser | null = null;
     try {
       setLoading(true);
-      const activeUser = await getActiveUser();
+      activeUser = await getActiveUser();
       if (!activeUser) {
         router.push("/auth");
         return;
@@ -45,9 +47,9 @@ export default function SearchPage() {
 
       const cleanQuery = debouncedSearchQuery.trim().toLowerCase().replace(/^@/, '');
 
-      if (!isSupabaseConfigured() || activeUser.id.startsWith("0000")) {
+      if (isDemoContext(activeUser)) {
         setCurrentUserProfile(activeUser);
-        let results = DEMO_PROFILES.filter(p => p.id !== activeUser.id);
+        let results = DEMO_PROFILES.filter(p => p.id !== activeUser?.id);
         if (cleanQuery) {
           results = results.filter(p => 
             p.full_name.toLowerCase().includes(cleanQuery) || 
@@ -99,7 +101,8 @@ export default function SearchPage() {
       const { data: profilesData, error } = await query;
       if (error) throw error;
 
-      let filtered = (profilesData && profilesData.length > 0) ? profilesData : DEMO_PROFILES;
+      // Real users get real (possibly empty) results; demo profiles are demo-only.
+      let filtered = (profilesData && profilesData.length > 0) ? profilesData : (isDemoContext(activeUser) ? DEMO_PROFILES : []);
       if (!cleanQuery && profile?.location_lat && profile?.location_lng && maxDistance < 200) {
         filtered = filtered.filter(p => {
           if (!p.location_lat || !p.location_lng) return true;
@@ -115,10 +118,10 @@ export default function SearchPage() {
 
       setProfiles(filtered);
     } catch (error: unknown) {
-      console.warn("Search fallback to demo profiles:", error);
+      console.warn("Search error:", error);
       const cleanQuery = debouncedSearchQuery.trim().toLowerCase().replace(/^@/, '');
-      let results = DEMO_PROFILES;
-      if (cleanQuery) {
+      let results = isDemoContext(activeUser) ? DEMO_PROFILES : [];
+      if (cleanQuery && results.length > 0) {
         results = results.filter(p => 
           p.full_name.toLowerCase().includes(cleanQuery) || 
           p.username.toLowerCase().includes(cleanQuery)
@@ -146,7 +149,7 @@ export default function SearchPage() {
     e.preventDefault();
     if (!currentUserProfile) return;
 
-    if (!isSupabaseConfigured() || currentUserProfile.id.startsWith("0000")) {
+    if (isDemoContext(currentUserProfile)) {
       router.push(`/messages/m1111111-1111-1111-1111-111111111111`);
       return;
     }
