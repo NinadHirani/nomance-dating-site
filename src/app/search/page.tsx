@@ -217,7 +217,7 @@ export default function SearchPage() {
 
                 <Sheet>
                   <SheetTrigger asChild>
-                    <Button variant="outline" size="icon" className="w-14 h-14 rounded-2xl bg-card/50 border-border backdrop-blur-xl shadow-xl hover:bg-accent group">
+                    <Button variant="outline" size="icon" aria-label="Refine search" className="w-14 h-14 rounded-2xl bg-card/50 border-border backdrop-blur-xl shadow-xl hover:bg-accent group">
                       <SlidersHorizontal className="w-6 h-6 text-primary group-hover:scale-110 transition-transform" />
                     </Button>
                   </SheetTrigger>
@@ -339,6 +339,7 @@ export default function SearchPage() {
                           <Button
                             variant="ghost"
                             size="icon"
+                            aria-label="Message directly"
                             className="rounded-2xl w-12 h-12 bg-primary/10 hover:bg-primary/20 text-primary transition-all shadow-sm"
                             onClick={(e) => handleMessage(e, profile.id)}
                             title="Message directly"

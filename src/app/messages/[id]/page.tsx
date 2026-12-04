@@ -473,7 +473,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           <div className="flex gap-4 flex-col lg:flex-row">
             <header className="bg-card p-3 rounded-2xl shadow-sm border border-border flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
-                <Button variant="ghost" size="icon" onClick={() => router.push('/messages')} className="md:hidden">
+                <Button variant="ghost" size="icon" aria-label="Go back" onClick={() => router.push('/messages')} className="md:hidden">
                   <ArrowLeft className="w-5 h-5" />
                 </Button>
                 <Avatar className="w-10 h-10 border border-primary/10">
@@ -597,7 +597,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
                     value={newMessage}
                     onChange={handleTyping}
                   />
-                  <Button type="submit" size="icon" disabled={!newMessage.trim()} className="h-11 w-11 rounded-full shrink-0 bg-primary hover:bg-primary/90 shadow-md transition-all active:scale-95">
+                  <Button type="submit" size="icon" aria-label="Send message" disabled={!newMessage.trim()} className="h-11 w-11 rounded-full shrink-0 bg-primary hover:bg-primary/90 shadow-md transition-all active:scale-95">
                     <Send className="w-5 h-5 text-primary-foreground" />
                   </Button>
                 </form>
@@ -618,7 +618,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
                       <MapPin className="w-5 h-5 text-primary" />
                       Date Planner
                     </CardTitle>
-                    <Button variant="ghost" size="icon" onClick={() => setShowDatePlanner(false)} className="h-8 w-8">
+                    <Button variant="ghost" size="icon" aria-label="Close" onClick={() => setShowDatePlanner(false)} className="h-8 w-8">
                       <X className="w-4 h-4" />
                     </Button>
                   </div>

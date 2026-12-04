@@ -66,7 +66,7 @@ function InstagramCard({ post, user, handleMatchAction, handleBlock, setIsReport
         
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full">
+            <Button variant="ghost" size="icon" aria-label="More options" className="h-8 w-8 rounded-full">
               <MoreHorizontal className="w-5 h-5 text-muted-foreground" />
             </Button>
           </DropdownMenuTrigger>
@@ -110,7 +110,7 @@ function InstagramCard({ post, user, handleMatchAction, handleBlock, setIsReport
         <div className="flex items-center gap-4">
           <Button 
             variant="ghost" 
-            size="icon" 
+            size="icon" aria-label="Like" 
             className="w-10 h-10 rounded-full hover:text-primary hover:bg-primary/10 transition-colors"
             onClick={() => handleMatchAction(post.profiles?.id, 'like', post.id)}
           >
@@ -118,7 +118,7 @@ function InstagramCard({ post, user, handleMatchAction, handleBlock, setIsReport
           </Button>
           {!isOwnPost && (
             <Link href={`/profile/${post.profiles?.id}`}>
-              <Button variant="ghost" size="icon" className="w-10 h-10 rounded-full hover:text-blue-500 hover:bg-blue-500/10 transition-colors">
+              <Button variant="ghost" size="icon" aria-label="Message directly" className="w-10 h-10 rounded-full hover:text-blue-500 hover:bg-blue-500/10 transition-colors">
                 <MessageCircle className="w-6 h-6" />
               </Button>
             </Link>
@@ -993,7 +993,7 @@ export default function SocialPage() {
                       )}
                       <Button 
                         variant="destructive" 
-                        size="icon" 
+                        size="icon" aria-label="Close" 
                         className="absolute top-2 right-2 rounded-full h-8 w-8"
                         onClick={() => {
                           setNewPostImage("");

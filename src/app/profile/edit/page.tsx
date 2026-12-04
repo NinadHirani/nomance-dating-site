@@ -234,7 +234,7 @@ export default function EditProfilePage() {
           <div className="flex items-center gap-4 mb-12">
             <Button
               variant="ghost"
-              size="icon"
+              size="icon" aria-label="Back to profile"
               className="rounded-full"
               onClick={() => router.push("/profile")}
             >

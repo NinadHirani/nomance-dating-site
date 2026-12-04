@@ -517,7 +517,7 @@ export default function ProfilePage() {
                             <div className="absolute top-3 left-3 z-10">
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full bg-background/80 backdrop-blur-xl hover:bg-background/95">
+                                  <Button variant="ghost" size="icon" aria-label="More options" className="h-8 w-8 rounded-full bg-background/80 backdrop-blur-xl hover:bg-background/95">
                                     <MoreHorizontal className="w-4 h-4" />
                                   </Button>
                                 </DropdownMenuTrigger>

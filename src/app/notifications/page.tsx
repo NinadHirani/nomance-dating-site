@@ -418,7 +418,7 @@ export default function NotificationsPage() {
                           {isUnread && (
                             <Button
                               variant="ghost"
-                              size="icon"
+                              size="icon" aria-label="Mark as read"
                               className="w-10 h-10 rounded-full shrink-0 hover:bg-primary/10"
                               onClick={(e) => {
                                 e.stopPropagation();
