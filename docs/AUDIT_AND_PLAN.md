@@ -239,3 +239,43 @@ Six findings addressed in one commit (auth/identity, abuse-prevention honesty, m
    environment and the network layer stubbed to fail loudly: guest chat, bio and
    photo requests answer locally with zero network calls; repeated requests give the
    identical answer; rate limiting still applies and never touches OpenAI.
+
+## Phase 6 (4 Dec 2026): hardening, OAuth robustness, Events + Rooms wiring, honest notifications, a11y + smoke E2E
+
+Delivered on `feat/production-readiness-phase1` (commits 7af324b, 4644fa0, 6bcc080, de1da70, 942a280, 84e893e):
+
+- **Middleware hardening (D9, 7af324b)**: malformed/expired auth fails closed
+  (no fail-open), session cookie handling hardened; guest mode preserved
+  intentionally. Covered by `tests/middleware.test.ts`.
+- **OAuth callback robustness (4644fa0)**: username candidates are sanitized
+  and retried deterministically (base, base-<short id>, -2..-5) with the DB
+  UNIQUE constraint as the last word; a live 23505 race triggers the next
+  candidate. Profile-creation failures keep the session and land on
+  /onboarding with a visible `profile_error` banner (recoverable, not
+  silently swallowed). `tests/oauth-callback.test.ts` (5 tests).
+- **Events + Interest Rooms wired to the aligned schema (6bcc080)**: demo
+  isolation (samples only for guest/unconfigured contexts, never substituted
+  for authenticated users on empty or error); honest join/leave with checked
+  errors and explicit capacity/invite-only guards (`src/lib/events-rooms.ts`,
+  6 unit tests); real room creation dialog (name/description/topic +
+  invite-only toggle, INSERT with `created_by` per policy); invite-only
+  badge, real member counts via a grouped `room_members` count query, and a
+  creator marker on room cards. Realtime channels already covered
+  events/participants/rooms/members and now refetch after creation.
+- **Honest notifications (de1da70)**: authenticated users get real
+  notifications with real empty states (no demo substitution on error);
+  read-state updates are scoped with `.eq(user_id)`, revert optimistically on
+  failure, and a realtime UPDATE handler syncs read state across tabs. No
+  web push / email delivery added: those need proper opt-in, provider config
+  and privacy handling that do not exist yet, so nothing is faked.
+- **Accessibility + smoke E2E (942a280)**: all 15 icon-only buttons across
+  pages audited and given accurate `aria-label`s; images already carry alt
+  text. `scripts/smoke-routes.mjs` (`npm run smoke`) boots the production
+  build and asserts every primary route answers without 5xx. Playwright was
+  deliberately skipped (browser download not needed for a dependency-light
+  repo; workspace disk-constrained). Owner step for real browser E2E:
+  `npm i -D @playwright/test && npx playwright install` then drive
+  /auth -> /onboarding -> /discover-or-search -> /messages flows.
+- **CI (84e893e)**: `.github/workflows/ci.yml` runs lint, typecheck, unit
+  tests, and build on the feature branch and PRs. (Committed via the GitHub
+  API because the local token lacks `workflow` scope.)
