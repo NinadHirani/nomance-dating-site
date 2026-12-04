@@ -23,6 +23,7 @@ import {
   roomJoinDecision,
   mapJoinEventError,
   isMissingRpcError,
+  eventMatchesTab,
 } from "@/lib/events-rooms";
 
 const SAMPLE_EVENTS = [
@@ -731,7 +732,7 @@ export default function EventsPage() {
               </div>
 
               <div className="grid md:grid-cols-2 gap-6">
-                {filteredEvents.filter(e => e.event_type === 'meetup').map((event) => (
+                {filteredEvents.filter(e => eventMatchesTab(e.event_type, "events")).map((event) => (
                   <Card key={event.id} className="border-border bg-card overflow-hidden hover:shadow-lg transition-all">
                     <CardHeader className="pb-3">
                         <div className="flex justify-between items-start">
@@ -801,7 +802,7 @@ export default function EventsPage() {
               </div>
 
               <div className="grid md:grid-cols-2 gap-6">
-                {filteredEvents.filter(e => e.event_type === 'speed_dating').map((event) => (
+                {filteredEvents.filter(e => eventMatchesTab(e.event_type, "speed")).map((event) => (
                   <Card key={event.id} className="border-border bg-card overflow-hidden hover:shadow-lg transition-all border-2 border-purple-200">
                     <CardHeader className="bg-purple-500/5">
                       <div className="flex justify-between items-start">
@@ -970,7 +971,7 @@ export default function EventsPage() {
               <div className="mt-8">
                 <h3 className="text-lg font-black tracking-tighter text-primary mb-4">Upcoming Discussions</h3>
                 <div className="space-y-4">
-                  {filteredEvents.filter(e => e.event_type === 'interest_room').map((event) => (
+                  {filteredEvents.filter(e => eventMatchesTab(e.event_type, "rooms")).map((event) => (
                     <Card key={event.id} className="border-border bg-card">
                       <CardContent className="p-4">
                         <div className="flex items-center justify-between">

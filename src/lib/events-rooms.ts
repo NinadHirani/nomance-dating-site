@@ -63,3 +63,17 @@ export function isMissingRpcError(error: unknown): boolean {
   if (!err) return false;
   return err.code === "PGRST202" || /could not find the function/i.test(err.message ?? "");
 }
+
+// Phase 7 addendum (event_type audit): which tab an event renders in. The
+// first tab ("events") is the DEFAULT tab: it shows meetup events plus any
+// event whose event_type is not claimed by a dedicated tab. The schema
+// documents 'online' alongside meetup/speed_dating/interest_room and defines
+// no check constraint, so unknown values must stay visible, never silently
+// dropped. Dedicated tabs stay exact-match.
+export type EventTab = "events" | "speed" | "rooms";
+
+export function eventMatchesTab(eventType: string, tab: EventTab): boolean {
+  if (tab === "speed") return eventType === "speed_dating";
+  if (tab === "rooms") return eventType === "interest_room";
+  return eventType !== "speed_dating" && eventType !== "interest_room";
+}

@@ -45,3 +45,16 @@ test.describe("events join and capacity against the mocked local Supabase", () =
     await expect(page.getByText("This event just filled up")).toBeVisible({ timeout: 10000 });
   });
 });
+
+  test("schema-documented and unknown event types stay visible in the default tab", async ({ page }) => {
+    await signIn(page);
+    await page.goto("/events");
+    // Default tab: meetup plus every type no dedicated tab claims ('online'
+    // per the schema comment, 'workshop' as a genuinely unknown value).
+    await expect(page.getByText("Sunset Online Social")).toBeVisible({ timeout: 15000 });
+    await expect(page.getByText("Resume Workshop")).toBeVisible();
+    // Dedicated tabs stay exact-match: neither fixture appears under Speed Dating.
+    await page.getByRole("tab", { name: "Speed Dating" }).click();
+    await expect(page.getByText("Sunset Online Social")).not.toBeVisible();
+    await expect(page.getByText("Resume Workshop")).not.toBeVisible();
+  });

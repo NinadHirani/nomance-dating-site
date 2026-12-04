@@ -1,5 +1,6 @@
 import { describe, it, expect } from "vitest";
 import {
+  eventMatchesTab,
   eventJoinDecision,
   roomJoinDecision,
   mapJoinEventError,
@@ -79,5 +80,26 @@ describe("isMissingRpcError (Phase 6 review round)", () => {
     expect(isMissingRpcError({ code: "P0001", message: "EVENT_FULL" })).toBe(false);
     expect(isMissingRpcError({ code: "42501", message: "row-level security violation" })).toBe(false);
     expect(isMissingRpcError(null)).toBe(false);
+  });
+});
+
+describe("eventMatchesTab (Phase 7 addendum: unknown event_type stays visible)", () => {
+  it("keeps the dedicated tabs exact-match", () => {
+    expect(eventMatchesTab("speed_dating", "speed")).toBe(true);
+    expect(eventMatchesTab("meetup", "speed")).toBe(false);
+    expect(eventMatchesTab("interest_room", "rooms")).toBe(true);
+    expect(eventMatchesTab("meetup", "rooms")).toBe(false);
+  });
+
+  it("renders meetup in the default tab", () => {
+    expect(eventMatchesTab("meetup", "events")).toBe(true);
+  });
+
+  it("keeps the schema-documented 'online' type and unknown types visible in the default tab", () => {
+    expect(eventMatchesTab("online", "events")).toBe(true);
+    expect(eventMatchesTab("workshop", "events")).toBe(true);
+    expect(eventMatchesTab("", "events")).toBe(true);
+    expect(eventMatchesTab("online", "speed")).toBe(false);
+    expect(eventMatchesTab("online", "rooms")).toBe(false);
   });
 });
