@@ -1,0 +1,142 @@
+# Nomance: Audit + Phased Implementation Plan
+
+Prepared by Fo (2026-12-04). Baseline: main @ e17fb0d ("Make Nomance launch-ready").
+Verified locally: `npm run lint` passes (0 errors, 76 warnings), `npm run build` passes
+(Next.js 15.5.7, React 19, all 19 routes compile).
+
+## 1. Audit summary
+
+### Architecture
+Next.js 15 App Router + React 19 + TypeScript, Tailwind v4, Supabase (Auth/DB/Realtime/Storage).
+No test runner installed (no test files, no test script). CI workflow is disabled
+(`.github/workflows/nextjs.yml.disabled`).
+
+### Confirmed defects (highest impact first)
+
+**D1. Demo-mode leak in chat (the reported bug).** `src/app/messages/[id]/page.tsx`
+treats any match id starting with `m` as a demo conversation
+(`matchId.startsWith("m")` in both the demo-detection and send-handler checks), silently
+shows fake demo profiles, persists fake chat to localStorage, and simulates a fake
+auto-reply ("That sounds wonderful!..."). The supplied URL id `m1111111-...` is a
+demo-data id that leaks into real usage. Real match ids are UUIDs.
+
+**D2. Demo fallback for real users on empty data.** `messages/page.tsx`,
+`matches/page.tsx`, `social/page.tsx`, `search/page.tsx`, `coach/page.tsx`,
+`profile/page.tsx`, `profile/edit/page.tsx`, `notifications/page.tsx` all fall back
+to `DEMO_*` fixtures whenever Supabase returns empty or errors, even for fully
+authenticated real users. Real users see fake people/posts; matches page even
+fabricates a local `demo-match-<timestamp>` "mutual match" row.
+
+**D3. Storage RLS is anonymous-writable.** `migration/consolidated-database-setup.sql`
+creates "Anyone can upload posts/stories/profile photos/avatars" policies with no
+auth check: any anonymous visitor can upload into all four public buckets.
+
+**D4. Notifications insert policy is `WITH CHECK (true)`** (also `quality_score_log`),
+so any client can write notifications (or score logs) to any user.
+
+**D5. Schema drift across migration files.** `complete-realtime-setup.sql` defines
+`events` with `host_id NOT NULL`; `consolidated-database-setup.sql` defines
+`events` with nullable `created_by` (+ `updated_at`). Whichever ran last wins;
+the app writes `created_by`. Also conflicting `interest_rooms` shapes
+(`topic`+`invite_only`+`created_by` vs `icon`+`is_active`).
+
+**D6. Matches has no unordered-pair uniqueness.** `UNIQUE(user_1, user_2)` allows
+A->B and B->A as separate rows; the code papers over it with reverse-match checks.
+
+**D7. No input limits on messages/posts.** `messages.content` and `posts.content`
+are unbounded TEXT; the client sends raw content.
+
+**D8. API routes lack rate limiting; /api/coach lacks auth.** `/api/coach` is callable
+unauthenticated and (with OPENAI_API_KEY set) burns OpenAI tokens anonymously.
+`/api/notifications` and `/api/quality-score` require a bearer token but are unthrottled.
+
+**D9. Middleware trust gap.** With Supabase env present, a request with no `sb-*`
+cookie redirects to /auth, but a malformed/expired session cookie falls through to
+"allow page render" on error/timeout; page components re-check auth client-side, so
+this is defense-in-depth only.
+
+**D10. Guest mode trusts localStorage** (`nomance_guest_mode`, `adminBypass`) and pages
+guard demo users only via `id.startsWith("0000")` heuristics, which is fragile.
+
+**D11. Google OAuth callback auto-creates profiles** with username from the email local
+part; UNIQUE collisions are swallowed as non-fatal, so the profile row can end up
+missing silently.
+
+**D12. No tests, no CI.** Nothing guards regressions.
+
+### Env-dependent items (need Ninad; cannot be done from code)
+- Vercel project env vars: `NEXT_PUBLIC_SUPABASE_URL`, `NEXT_PUBLIC_SUPABASE_ANON_KEY`,
+  `SUPABASE_SERVICE_ROLE_KEY`, optional `OPENAI_API_KEY` (Vercel dashboard, Settings >
+  Environment Variables; redeploy after). The current deployment appears to run without
+  a live Supabase URL baked into the client bundle (no real supabase.co host found in
+  the fetched chunks), consistent with demo mode.
+- Supabase dashboard: run the Phase-1 security migration after review; verify the
+  events/interest_rooms table shape matches the consolidated file (D5); enable realtime
+  publication for messages/notifications/posts if not already on; Google OAuth provider
+  + redirect URLs (this deployment's /auth/callback and the production domain) in
+  Supabase Auth settings.
+- Production DNS/domain (nomance.me) cutover; the separate Vercel domain-configuration
+  issue is tracked on its own task.
+
+## 2. Phased plan
+
+**Phase 1 (this PR): chat correctness + demo isolation + security migration draft.**
+- Fix D1: demo routing keyed on explicit demo state (guest mode or unconfigured
+  Supabase), never on id prefix; UUID validation for match ids; real "conversation
+  unavailable" state instead of fake fallbacks; no fake auto-replies or localStorage
+  chat persistence outside demo mode.
+- Fix D2 for the messages list and the matches-page fabricated mutual match.
+- Sanitize + cap message content; set delivered_at on receipt (not on send).
+- Add `migration/phase1-security-hardening.sql` covering D3/D4/D6/D7 (running it in
+  production requires owner approval).
+- Acceptance: build + lint green; a real authenticated user opening
+  /messages/<demo-id> sees an unavailable state, never demo data; guest mode still
+  fully works; no auto-replies outside demo mode.
+
+**Phase 2: consistent demo isolation across all pages.** Replace every
+`startsWith("0000")` heuristic and DEMO_* fallback with one `isDemoContext()` helper
+(unconfigured Supabase or guest mode); real empty states for authenticated users;
+username-uniqueness recovery (D11); middleware hardening (D9).
+
+**Phase 3: schema alignment + data integrity migration.** Resolve D5 (single source of
+truth SQL), unordered-pair match uniqueness with backfill, indexes, verified realtime
+publication setup, storage path-ownership policies. Run only with owner approval.
+
+**Phase 4: abuse prevention.** Auth + rate limiting on /api/coach, /api/notifications,
+/api/quality-score; content-length limits enforced server-side via DB CHECKs;
+block/report enforcement in feed and match queries.
+
+**Phase 5: tests + CI.** Add vitest; unit tests for the matching algorithm, message
+sanitizer and demo-mode helper; integration smoke tests against a Supabase staging
+branch; re-enable GitHub Actions to run lint+build+test on PRs.
+
+**Phase 6: product completeness.** Events/rooms wiring to the real schema, notifications
+web-push (VAPID), transactional email, accessibility pass, responsive QA, production
+domain cutover and Search Console.
+
+## 3. Test matrix (built out in Phase 5)
+
+| Area | Case | Expected |
+|---|---|---|
+| Chat | Open /messages/<demo-id> signed in as a real user | Unavailable state, no demo data |
+| Chat | Open /messages/<real-match-id> as a non-participant | Unavailable state (RLS blocks) |
+| Chat | Send message as authenticated participant | Persisted insert; appears once (no dup on realtime echo) |
+| Chat | Recipient receives realtime insert | Message appears; delivered_at set; seen_at set when chat open |
+| Chat | Message > 4000 chars or control chars | Trimmed/rejected before insert |
+| Chat | Typing broadcast + presence | Other user's indicator toggles; online status correct |
+| Demo | Guest mode / Supabase unconfigured | Demo profiles + demo chat + simulated reply allowed |
+| Messages list | Authenticated user, no accepted matches | Empty state (not DEMO_MATCHES) |
+| Auth | Google OAuth callback | Session established; profile row created or existing kept |
+| Security | Anonymous insert to a storage bucket | Denied after hardening migration |
+| Security | Client insert into another user's notifications | Denied after hardening migration |
+| API | /api/coach without a session | 401 (Phase 4) |
+
+## 4. Risks
+- Policy migrations DROP then CREATE policies: not data-destructive, but run in a
+  staging branch or reviewed in the SQL editor first.
+- Tightening storage policies breaks uploads done with the anon key unauthenticated;
+  all uploads in the codebase happen after login with the user's own token, so impact
+  is low. Verified paths: social post upload, story upload, profile photos, avatar
+  crop upload.
+- Changing demo behavior may surprise Orchids visual previews; demo stays fully
+  functional behind the explicit "Demo Mode" entry on /auth.
