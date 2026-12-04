@@ -117,6 +117,93 @@ BEGIN
 END $$;
 
 -- ============================================================
+-- PREFLIGHT 3b (security review, 4 Dec 2026): same-named policies are
+-- never silently overwritten. For every policy name this file drops and
+-- recreates, an existing policy is compared against the intended
+-- definition (command, roles, and the security-critical parts of its
+-- predicate). Any mismatch ABORTS the run for owner review instead of
+-- overwriting a legitimate policy that merely shares a name. RLS state is
+-- verified too: with RLS disabled the policies below would mean nothing.
+-- ============================================================
+DO $$
+DECLARE
+  v_legacy text;
+  v_owned text;
+  v_service text;
+BEGIN
+  IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'storage.objects'::regclass) IS NOT TRUE THEN
+    RAISE EXCEPTION 'preflight: RLS is not enabled on storage.objects; the policies below would not apply. Review before running.';
+  END IF;
+  IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.notifications'::regclass) IS NOT TRUE THEN
+    RAISE EXCEPTION 'preflight: RLS is not enabled on public.notifications; the policies below would not apply. Review before running.';
+  END IF;
+  IF to_regclass('public.quality_score_log') IS NOT NULL
+     AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.quality_score_log'::regclass) IS NOT TRUE THEN
+    RAISE EXCEPTION 'preflight: RLS is not enabled on public.quality_score_log; the policies below would not apply. Review before running.';
+  END IF;
+
+  -- The four legacy "Anyone can upload X" names are safe to drop ONLY in
+  -- their known insecure shape (an anonymous INSERT). Anything else wearing
+  -- that name is treated as a legitimate policy and the run aborts.
+  SELECT string_agg(policyname || ' (cmd=' || cmd || ', roles=' || array_to_string(roles, ',') || ')', '; ')
+    INTO v_legacy
+  FROM pg_policies
+  WHERE schemaname = 'storage' AND tablename = 'objects'
+    AND policyname IN (
+      'Anyone can upload posts', 'Anyone can upload stories',
+      'Anyone can upload profile photos', 'Anyone can upload avatars')
+    AND NOT (
+      cmd = 'INSERT'
+      AND ('anon' = ANY (roles) OR 'public' = ANY (roles))
+    );
+
+  -- The four replacement policies must match the intended definition
+  -- (INSERT, authenticated-only, bucket + own-path predicate) before this
+  -- file drops and recreates them.
+  SELECT string_agg(policyname || ' (cmd=' || cmd || ', roles=' || array_to_string(roles, ',') || ')', '; ')
+    INTO v_owned
+  FROM pg_policies
+  WHERE schemaname = 'storage' AND tablename = 'objects'
+    AND policyname IN (
+      'Authenticated uploads own posts path', 'Authenticated uploads own stories path',
+      'Authenticated uploads own profile photos path', 'Authenticated uploads own avatars path')
+    AND NOT (
+      cmd = 'INSERT'
+      AND 'authenticated' = ANY (roles)
+      AND NOT ('anon' = ANY (roles) OR 'public' = ANY (roles))
+      AND with_check LIKE '%storage.foldername(name)%'
+      AND with_check LIKE '%auth.uid()::text%'
+      AND (
+           (policyname LIKE '%posts%'           AND with_check LIKE '%posts%')
+        OR (policyname LIKE '%stories%'         AND with_check LIKE '%stories%')
+        OR (policyname LIKE '%profile photos%'  AND with_check LIKE '%profile_photos%')
+        OR (policyname LIKE '%avatars%'         AND with_check LIKE '%avatars%')
+      )
+    );
+
+  -- The legacy service-write names must be service-role-only INSERTs before
+  -- they are dropped and recreated under new names.
+  SELECT string_agg(table_name || ': ' || policyname || ' (roles=' || array_to_string(roles, ',') || ')', '; ')
+    INTO v_service
+  FROM pg_policies
+  WHERE schemaname = 'public'
+    AND tablename IN ('notifications', 'quality_score_log')
+    AND policyname IN ('System can insert notifications', 'System can insert score log')
+    AND NOT (
+      cmd = 'INSERT'
+      AND 'service_role' = ANY (roles)
+      AND NOT ('anon' = ANY (roles) OR 'authenticated' = ANY (roles) OR 'public' = ANY (roles))
+    );
+
+  IF v_legacy IS NOT NULL OR v_owned IS NOT NULL OR v_service IS NOT NULL THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'Preflight failed: existing policies share names with policies this script would drop/recreate but do not match the intended definitions.',
+      DETAIL = coalesce(v_legacy, '') || coalesce(' | ' || v_owned, '') || coalesce(' | ' || v_service, ''),
+      HINT = 'Compare each listed policy''s command, roles and predicate against the intended definition in this file. Rename or reconcile them with the owner, then rerun. Nothing was changed.';
+  END IF;
+END $$;
+
+-- ============================================================
 -- PREFLIGHT 4: existing storage objects must already follow the
 -- upload layout each new policy assumes, otherwise the policies would
 -- strand existing objects or encode a wrong assumption about the app.

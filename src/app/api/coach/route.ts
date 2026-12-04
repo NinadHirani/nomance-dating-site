@@ -1,7 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
-import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin } from "@/lib/api-auth";
+import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin, resolveApiRouteMode, bindProfileUserId } from "@/lib/api-auth";
 
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
@@ -9,19 +9,26 @@ export const dynamic = "force-dynamic";
 export async function POST(request: NextRequest) {
   try {
     const body = await request.json();
-    const { action, type, bio, userId, message, conversationHistory = [] } = body;
+    const { action, type, bio, message, conversationHistory = [] } = body;
     const requestType = action || type;
 
-    // Phase 4 (D8): auth + rate limiting. Demo/guest requests stay allowed
-    // (tighter IP-based limit); everything else requires a valid session.
-    if (!getSupabaseAdmin() || isGuestRequest(request)) {
+    // Phase 4 (D8) + security review: the demo path requires the EXPLICIT
+    // guest-mode cookie. A missing admin configuration alone is never
+    // permission for demo: requireUser returns 503 when Supabase is not
+    // configured, so non-guest callers get Service unavailable, never demo data.
+    let sessionUserId: string | null = null;
+    const mode = resolveApiRouteMode(request, Boolean(getSupabaseAdmin()));
+    if (mode.kind === "guest") {
       const limited = enforceRateLimit(request, "coach-demo", 10, 60000);
       if (limited) return limited;
-    } else {
+    } else if (mode.kind === "authenticated") {
       const auth = await requireUser(request);
       if ("response" in auth) return auth.response;
       const limited = enforceRateLimit(request, "coach", 20, 60000, auth.context.userId);
       if (limited) return limited;
+      sessionUserId = auth.context.userId;
+    } else {
+      return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
     }
 
     // Input caps mirror the DB constraints (phase1 migration + phase4 posts cap).
@@ -129,13 +136,19 @@ export async function POST(request: NextRequest) {
     if (requestType === "chat") {
       if (openai) {
         try {
-          // Attempt profile context fetch if Supabase service role is valid
+          // Profile context is bound to the authenticated session user only.
+          // A client-supplied userId is ignored (bindProfileUserId), so no
+          // caller can read another user's profile context into the prompt.
+          // Guest/demo callers have no session and get no profile context.
           let profile = null;
-          if (process.env.NEXT_PUBLIC_SUPABASE_URL && process.env.SUPABASE_SERVICE_ROLE_KEY && !process.env.SUPABASE_SERVICE_ROLE_KEY.includes("YOUR_")) {
+          const contextUserId = bindProfileUserId(sessionUserId, body.userId);
+          if (contextUserId) {
             try {
-              const supabaseAdmin = createClient(process.env.NEXT_PUBLIC_SUPABASE_URL, process.env.SUPABASE_SERVICE_ROLE_KEY);
-              const { data } = await supabaseAdmin.from("profiles").select("*").eq("id", userId).single();
-              profile = data;
+              const supabaseAdmin = getSupabaseAdmin();
+              if (supabaseAdmin) {
+                const { data } = await supabaseAdmin.from("profiles").select("*").eq("id", contextUserId).single();
+                profile = data;
+              }
             } catch (e) {}
           }
 

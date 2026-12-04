@@ -163,3 +163,16 @@ domain cutover and Search Console.
   crop upload.
 - Changing demo behavior may surprise Orchids visual previews; demo stays fully
   functional behind the explicit "Demo Mode" entry on /auth.
+
+
+## Security review round (4 Dec 2026, independent review of the branch)
+
+Six findings addressed in one commit (auth/identity, abuse-prevention honesty, migration safety, privacy policies). No SQL has been run; every migration remains owner-approval-gated.
+
+1. `/api/coach` demo path: was reachable whenever the admin env was absent. Now `resolveApiRouteMode` gates it: the demo path requires the explicit `nomance_guest_mode` cookie; no config + no cookie returns 503 (via requireUser); configured requires requireUser.
+2. `/api/coach` identity binding: the chat profile-context lookup is keyed to `requireUser`'s session user id (`bindProfileUserId`); the client-supplied body `userId` is removed from destructuring and deliberately ignored. Guests get no profile context.
+3. `/api/notifications`: GET/POST/PATCH all use `resolveApiRouteMode`; every demo branch requires the explicit guest cookie AND is IP rate-limited (GET 30/min, PATCH 30/min, POST 10/min); all authenticated branches use `requireUser` (the hand-rolled token parsing is gone); POST still only allows self-notification.
+4. Rate limiter honesty: `clientIdentifier` documents the trusted-proxy assumption (platform edge owns x-forwarded-for; a verbatim-proxy deployment must not trust IP limits) and fails closed to a shared "unknown" bucket. The per-instance in-memory limiter is documented as best-effort, NOT robust production abuse prevention; a `RateLimitStore` interface + `setRateLimitStore()` swap point is prepared for a shared store (Upstash/Supabase) without changing behavior.
+5. Phase 3 SQL, `host_id` drop: now requires explicit session approval (`SELECT set_config('app.phase3_drop_host_id','true',false)`); aborts before dropping when any row would be left with NULL `created_by`, or when foreign keys, views, triggers, or policies still reference `host_id`. Default behavior preserves `host_id`.
+6. Phase 3 SQL privacy: rooms with `invite_only` are no longer world-readable (creator + members only); `room_members` visibility follows room privacy (replaces the blanket public-members policy); events public SELECT kept with the product rationale documented (public discovery feed, no privacy column exists); a restrictive invite-only JOIN policy is provided commented out pending a product decision (no invite table exists).
+7. Phase 1 SQL preflight 3b: same-named policies are compared against the intended definition (command, roles, predicate essentials) before any drop/recreate; a mismatch aborts for owner review instead of silently overwriting. RLS-enabled state is verified for storage.objects, notifications, quality_score_log.

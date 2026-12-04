@@ -61,3 +61,36 @@ export function enforceRateLimit(
 export function isGuestRequest(request: NextRequest): boolean {
   return request.cookies.get("nomance_guest_mode")?.value === "true";
 }
+
+// Routing decision shared by the API routes (security review, 4 Dec 2026):
+//   - The EXPLICIT guest-mode cookie is the only key to any demo path.
+//     A missing admin configuration is never permission for demo data.
+//   - No cookie and no admin config -> "unavailable": the route must return 503.
+//   - Otherwise the route must run requireUser (503 / 401 handled there).
+// Guest mode is unchanged by backend state: an explicit guest stays in demo
+// even when Supabase is configured.
+export type ApiRouteMode =
+  | { kind: "guest" }
+  | { kind: "authenticated" }
+  | { kind: "unavailable" };
+
+export function resolveApiRouteMode(
+  request: NextRequest,
+  supabaseConfigured: boolean
+): ApiRouteMode {
+  if (isGuestRequest(request)) return { kind: "guest" };
+  if (!supabaseConfigured) return { kind: "unavailable" };
+  return { kind: "authenticated" };
+}
+
+// Identity binding for any server-side context lookup (profile, own rows):
+// the lookup is keyed to the AUTHENTICATED SESSION user only. A
+// client-supplied user id (body.userId or similar) is deliberately ignored,
+// so a caller can never read or redirect another user's context by passing a
+// different id. Returns null for guest/demo calls, which have no session.
+export function bindProfileUserId(
+  sessionUserId: string | null,
+  _requestedUserId?: unknown
+): string | null {
+  return sessionUserId ?? null;
+}

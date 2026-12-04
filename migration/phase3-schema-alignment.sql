@@ -26,9 +26,14 @@
 --
 -- IMPACT / RISK (for the owner's approval before running in production)
 --   - The only destructive statement is `ALTER TABLE public.events DROP COLUMN host_id`
---     in the both-columns case, AFTER its values are copied into created_by.
---     Nothing else drops, deletes, or merges data. If you prefer keeping host_id,
---     comment out the marked block and the app contract is still satisfied.
+--     in the both-columns case, and it now requires EXPLICIT owner approval in
+--     the session that runs this file:
+--         SELECT set_config('app.phase3_drop_host_id', 'true', false);
+--       Without it, created_by is backfilled and host_id is PRESERVED (no
+--       data change at all). With it, the migration still ABORTS before the
+--       drop when (a) any row would be left with a NULL created_by, or (b) any
+--       foreign key, view, trigger, or policy still references host_id.
+--     Nothing else drops, deletes, or merges data.
 --   - Renaming a column also renames nothing else; policies that reference
 --     host_id by name are dropped and recreated against created_by.
 --   - Run in the Supabase SQL editor (service role), preferably on a staging
@@ -70,7 +75,7 @@ BEGIN
     RAISE NOTICE 'events: host_id renamed to created_by (rows preserved)';
 
   ELSIF v_has_host AND v_has_created THEN
-    -- Copy legacy host_id values where created_by is empty, then report any row
+    -- Copy legacy host_id values where created_by is empty, then count any row
     -- that would lose its host entirely (host_id NULL and created_by NULL).
     UPDATE public.events
     SET created_by = host_id
@@ -81,10 +86,68 @@ BEGIN
 
     RAISE NOTICE 'events: % row(s) have no owner after reconciliation', v_orphan_rows;
 
-    -- DESTRUCTIVE STEP (documented above). Comment out to keep host_id.
-    DROP POLICY IF EXISTS "Hosts can manage their events" ON public.events;
-    ALTER TABLE public.events DROP COLUMN host_id;
-    RAISE NOTICE 'events: host_id dropped after backfill into created_by';
+    -- SECURITY REVIEW (4 Dec 2026): the destructive drop below runs ONLY when
+    -- the owner has explicitly approved it in this session:
+    --   SELECT set_config('app.phase3_drop_host_id', 'true', false);
+    -- Default (unset or not 'true'): created_by is backfilled and host_id is
+    -- PRESERVED. The migration completes without any data change.
+    DECLARE
+      v_owner_approved boolean := current_setting('app.phase3_drop_host_id', true) = 'true';
+      v_host_attnum int;
+      v_dependents text;
+    BEGIN
+      IF v_orphan_rows > 0 THEN
+        RAISE EXCEPTION 'events: % row(s) would be left with NULL created_by if host_id were dropped. Assign those rows a created_by (or keep host_id), then re-run. Nothing was dropped.', v_orphan_rows;
+      END IF;
+
+      SELECT attnum INTO v_host_attnum
+      FROM pg_attribute
+      WHERE attrelid = 'public.events'::regclass AND attname = 'host_id' AND NOT attisdropped;
+
+      -- Foreign keys from OTHER tables referencing events.host_id.
+      SELECT string_agg(conname, ', ') INTO v_dependents
+      FROM pg_constraint
+      WHERE confrelid = 'public.events'::regclass
+        AND conrelid <> 'public.events'::regclass
+        AND v_host_attnum = ANY (confkey);
+
+      -- Views / rules depending on the column (pg_rewrite dependencies).
+      SELECT string_agg(DISTINCT coalesce(dep_view.relname, 'unnamed rewrite object'), ', ')
+        INTO v_dependents
+      FROM pg_depend d
+      LEFT JOIN pg_rewrite rw ON rw.oid = d.objid AND d.classid = 'pg_rewrite'::regclass
+      LEFT JOIN pg_class dep_view ON dep_view.oid = rw.ev_class
+      WHERE d.refobjid = 'public.events'::regclass
+        AND d.refobjsubid = v_host_attnum
+        AND d.deptype = 'n'
+        AND d.classid = 'pg_rewrite'::regclass
+        AND dep_view.relname <> 'events';
+
+      -- Policies on events still referencing host_id.
+      SELECT string_agg(policyname, ', ') INTO v_dependents
+      FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'events'
+        AND (qual LIKE '%host_id%' OR with_check LIKE '%host_id%');
+
+      -- Triggers on events whose function body references host_id.
+      SELECT string_agg(DISTINCT t.tgname, ', ') INTO v_dependents
+      FROM pg_trigger t
+      JOIN pg_proc pr ON pr.oid = t.tgfoid
+      WHERE t.tgrelid = 'public.events'::regclass AND NOT t.tgisinternal
+        AND pr.prosrc LIKE '%host_id%';
+
+      IF v_dependents IS NOT NULL THEN
+        RAISE EXCEPTION 'events: host_id is still referenced by: %. Resolve or migrate them first, or keep host_id. Nothing was dropped.', v_dependents;
+      END IF;
+
+      IF NOT v_owner_approved THEN
+        RAISE NOTICE 'events: created_by backfilled; host_id PRESERVED (default). To approve the drop, run SELECT set_config(''app.phase3_drop_host_id'', ''true'', false); in this session, then re-run this file.';
+      ELSE
+        DROP POLICY IF EXISTS "Hosts can manage their events" ON public.events;
+        ALTER TABLE public.events DROP COLUMN host_id;
+        RAISE NOTICE 'events: host_id dropped after backfill into created_by (owner-approved; zero orphan rows; no dependent objects)';
+      END IF;
+    END;
 
   ELSIF v_has_created THEN
     RAISE NOTICE 'events: already aligned to created_by';
@@ -105,6 +168,12 @@ ALTER TABLE public.events ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES pu
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
 ALTER TABLE public.events ADD COLUMN IF NOT EXISTS updated_at TIMESTAMP DEFAULT NOW();
 
+-- PRIVACY MODEL (security review, 4 Dec 2026):
+-- events has no private/invite flag today and the events page is a public
+-- discovery feed, so public SELECT matches the product as it exists. This is
+-- an explicit product decision, not a default: if private events are ever
+-- added, THIS policy must be revisited in a product/security review before
+-- any widening or narrowing ships.
 -- Ownership policies for events, recreated idempotently.
 DROP POLICY IF EXISTS "Anyone can read events" ON public.events;
 CREATE POLICY "Anyone can read events" ON public.events FOR SELECT USING (true);
@@ -128,13 +197,58 @@ ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS is_active BOOLEAN DEF
 ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS created_by UUID REFERENCES public.profiles(id) ON DELETE CASCADE;
 ALTER TABLE public.interest_rooms ADD COLUMN IF NOT EXISTS created_at TIMESTAMP DEFAULT NOW();
 
+-- PRIVACY MODEL (security review, 4 Dec 2026):
+-- rooms DO carry invite_only, so a blanket world-readable room policy would
+-- expose private rooms' existence and metadata to everyone, including anon.
+-- Reads are restricted: open rooms stay publicly listed (the community page
+-- browses them), invite-only rooms are visible only to their creator and
+-- their members. Membership rows of invite-only rooms are likewise hidden
+-- from non-members. There is no invite/invitation table in the product yet,
+-- so a restrictive JOIN policy for invite-only rooms is provided commented
+-- out: enabling it before the UI hides the join button for such rooms would
+-- strand users, and it needs a product decision first.
 DROP POLICY IF EXISTS "Anyone can read rooms" ON public.interest_rooms;
-CREATE POLICY "Anyone can read rooms" ON public.interest_rooms FOR SELECT USING (true);
+CREATE POLICY "Rooms are readable per privacy" ON public.interest_rooms FOR SELECT
+  USING (
+    NOT COALESCE(invite_only, false)
+    OR created_by = auth.uid()
+    OR EXISTS (
+      SELECT 1 FROM public.room_members m
+      WHERE m.room_id = interest_rooms.id AND m.user_id = auth.uid()
+    )
+  );
 DROP POLICY IF EXISTS "Users can create rooms" ON public.interest_rooms;
 CREATE POLICY "Users can create rooms" ON public.interest_rooms FOR INSERT WITH CHECK (auth.uid() = created_by);
 DROP POLICY IF EXISTS "Users can update their rooms" ON public.interest_rooms;
 CREATE POLICY "Users can update their rooms" ON public.interest_rooms
   FOR UPDATE USING (auth.uid() = created_by) WITH CHECK (auth.uid() = created_by);
+
+-- Membership visibility follows the room's privacy (replaces the blanket
+-- "Public room members are readable" from the base setup; own rows always
+-- readable, the app only ever queries the caller's own memberships).
+DROP POLICY IF EXISTS "Public room members are readable" ON public.room_members;
+CREATE POLICY "Room membership visibility follows room privacy" ON public.room_members FOR SELECT
+  USING (
+    user_id = auth.uid()
+    OR EXISTS (
+      SELECT 1 FROM public.interest_rooms r
+      WHERE r.id = room_members.room_id AND NOT COALESCE(r.invite_only, false)
+    )
+    OR EXISTS (
+      SELECT 1 FROM public.interest_rooms r
+      WHERE r.id = room_members.room_id AND r.created_by = auth.uid()
+    )
+  );
+
+-- PENDING PRODUCT DECISION (do not enable without UI support):
+-- CREATE POLICY "Only the creator can seed an invite-only room" ON public.room_members
+--   FOR INSERT WITH CHECK (
+--     auth.uid() = user_id
+--     AND (
+--       NOT EXISTS (SELECT 1 FROM public.interest_rooms r WHERE r.id = room_members.room_id AND COALESCE(r.invite_only, false))
+--       OR EXISTS (SELECT 1 FROM public.interest_rooms r WHERE r.id = room_members.room_id AND r.created_by = auth.uid())
+--     )
+--   );
 
 -- Membership tables (app inserts into both; keep app contract, idempotent)
 ALTER TABLE public.event_participants ADD COLUMN IF NOT EXISTS event_id UUID REFERENCES public.events(id) ON DELETE CASCADE;
