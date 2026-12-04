@@ -312,3 +312,18 @@ Delivered on `feat/production-readiness-phase1` (commits 7af324b, 4644fa0, 6bcc0
 - **CI (84e893e)**: `.github/workflows/ci.yml` runs lint, typecheck, unit
   tests, and build on the feature branch and PRs. (Committed via the GitHub
   API because the local token lacks `workflow` scope.)
+
+## Phase 7 coverage round (4 Dec 2026, commits 0b4223b..86b431b)
+
+- Real-browser Playwright E2E suites (`0b4223b`): guest demo flow and
+  explicitly mocked authenticated flows (mock Supabase server, no live
+  credentials); package-lock fix (`183ca54`).
+- Opt-in shared Supabase-backed rate-limit store (`711668c`, `86b431b`):
+  per-instance in-memory limiter stays default; `RATE_LIMIT_STORE=supabase`
+  (after `phase7-rate-limit-store.sql`) makes API limits global across
+  serverless instances, failing open to in-memory if the RPC is missing.
+- CI verification: runs on `86b431b` green (47371478825 push, 47371491499
+  pull_request); Vercel preview deployments for both projects succeeded on
+  `86b431b` (failures at `711668c` were the same missing-module cause).
+- The e2e CI job is authored but not committed: blocked on the Workflows
+  permission; see docs/CI_WORKFLOW.md and docs/PRODUCTION_CHECKLIST.md.

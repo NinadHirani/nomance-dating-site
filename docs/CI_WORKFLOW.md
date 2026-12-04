@@ -1,32 +1,57 @@
-# CI workflow (pending push)
+# CI workflow
 
-The GitHub Actions workflow lives at `.github/workflows/ci.yml`. Committing a
-workflow file requires a GitHub credential with the `workflow` scope, which the
-current fine-grained token does not have, so the file ships here until the
-credential is updated or a maintainer adds it.
+`.github/workflows/ci.yml` is committed and running (commit `84e893e`): it
+runs lint, typecheck, unit tests, and build on the feature branch and PRs.
+On `86b431b` both runs are green (push `47371478825`, pull_request
+`47371491499`).
 
-Content for `.github/workflows/ci.yml`:
+## Pending: the Playwright e2e job
+
+The e2e job below is written but NOT in CI. Committing it needs a credential
+with Workflows read/write (currently refused with HTTP 403 on both the
+contents API and the Git Data API), so it sits uncommitted in the local
+working tree of `.github/workflows/ci.yml` and, verbatim, here. Do not claim
+Playwright CI runs until the job is committed and observed running.
+
+To add it without a token: open the workflow in GitHub's web editor and paste
+this `e2e` job alongside the existing `verify` job. It needs no real
+credentials: the demo suite builds with the demo configuration and the
+authenticated suite uses a local mock Supabase server with throwaway keys.
 
 ```yaml
-name: CI
-
-on:
-  pull_request:
-  push:
-    branches: [main]
-
-jobs:
-  verify:
+  e2e:
     runs-on: ubuntu-latest
+    needs: verify
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
           node-version: 20
-          cache: npm
-      - run: npm ci
-      - run: npm run lint
-      - run: npx tsc --noEmit
-      - run: npm test
-      - run: npm run build
+      - name: Install
+        run: npm ci
+      - name: Install Playwright Chromium
+        run: npx playwright install --with-deps chromium
+      - name: E2E (public/guest flows, demo configuration)
+        run: |
+          npm run build
+          npm run e2e:demo
+        env:
+          CI: true
+      - name: E2E (authenticated flows, explicitly mocked local Supabase)
+        run: |
+          NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 \
+          NEXT_PUBLIC_SUPABASE_ANON_KEY=e2e-anon-key \
+          SUPABASE_SERVICE_ROLE_KEY=e2e-service-role-key \
+          npm run build
+          cp -r .next .next-e2e-mock
+          npm run e2e:mocked
+        env:
+          CI: true
+      - name: Upload traces on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: playwright-traces
+          path: test-results/
+          retention-days: 5
 ```
