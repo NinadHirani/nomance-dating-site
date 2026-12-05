@@ -4,6 +4,7 @@ import type { PostRow, ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { useParams, useRouter } from "next/navigation";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser } from "@/lib/auth-helper";
 import { DEMO_PROFILES, DEMO_POSTS } from "@/lib/demo-data";
 import { Navbar } from "@/components/navbar";
@@ -25,6 +26,7 @@ export default function PublicProfilePage() {
   const [loading, setLoading] = useState(true);
   const [profile, setProfile] = useState<ProfileRow | null>(null);
   const [posts, setPosts] = useState<PostRow[]>([]);
+  const [errorState, setErrorState] = useState<"not_found" | "error" | null>(null);
 
   useEffect(() => {
     if (params?.id) {
@@ -36,9 +38,12 @@ export default function PublicProfilePage() {
     try {
       setLoading(true);
 
-      // Check demo profiles first if demo ID or Supabase unconfigured
-      const demoMatch = DEMO_PROFILES.find(p => p.id === id || p.username === id);
-      if (demoMatch || !isSupabaseConfigured()) {
+      // Current user first: demo data is served only in an explicit demo context
+      // (guest entry or unconfigured Supabase), never by guessing from the id.
+      const activeUser = await getActiveUser();
+
+      if (isDemoContext(activeUser)) {
+        const demoMatch = DEMO_PROFILES.find(p => p.id === id || p.username === id);
         const found = demoMatch || DEMO_PROFILES[0];
         setProfile(found);
         setPosts(DEMO_POSTS.filter(p => p.user_id === found.id));
@@ -53,10 +58,10 @@ export default function PublicProfilePage() {
         .single();
 
       if (error || !data) {
-        // Fallback to demo profile instead of crashing
-        const fallback = DEMO_PROFILES[0];
-        setProfile(fallback);
-        setPosts(DEMO_POSTS.filter(p => p.user_id === fallback.id));
+        // A real user viewing a profile that does not exist or is unreadable:
+        // show a real not-found state, never a demo profile.
+        console.warn("Profile not found or unreadable:", error);
+        setErrorState("not_found");
         setLoading(false);
         return;
       }
@@ -68,11 +73,10 @@ export default function PublicProfilePage() {
         .select("*")
         .eq("user_id", id)
         .order("created_at", { ascending: false });
-      
+
       setPosts(postsData || []);
 
-      const activeUser = await getActiveUser();
-      if (activeUser?.id && activeUser.id !== id && isSupabaseConfigured()) {
+      if (activeUser?.id && activeUser.id !== id) {
         await supabase.from("profile_views").insert({
           viewer_id: activeUser.id,
           viewed_id: id,
@@ -80,9 +84,8 @@ export default function PublicProfilePage() {
       }
     } catch (error: unknown) {
       console.error("Error fetching profile:", error);
-      const fallback = DEMO_PROFILES[0];
-      setProfile(fallback);
-      setPosts(DEMO_POSTS.filter(p => p.user_id === fallback.id));
+      // Never substitute demo data for an authenticated user on failure.
+      setErrorState("error");
     } finally {
       setLoading(false);
     }
@@ -105,8 +108,9 @@ export default function PublicProfilePage() {
         return;
       }
 
-      // If offline/demo mode or demo profile
-      if (!isSupabaseConfigured() || profile.id.startsWith("d") || profile.id.startsWith("0000")) {
+      // Demo mode is explicit only; never guess from the profile id (a real
+      // UUID can start with any hex character, including "d").
+      if (isDemoContext(activeUser)) {
         toast.success(`Spark sent to ${profile.full_name || "match"}! ✨`);
         return;
       }
@@ -155,6 +159,30 @@ export default function PublicProfilePage() {
           transition={{ duration: 2, repeat: Infinity }}
           className="w-12 h-12 border-4 border-primary border-t-transparent rounded-full"
         />
+      </div>
+    );
+  }
+
+  if (errorState) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col">
+        <Navbar />
+        <main className="flex-grow flex items-center justify-center pt-32">
+          <div className="text-center space-y-4 max-w-sm px-4">
+            <div className="p-4 bg-accent/20 rounded-2xl mx-auto w-fit">
+              <Info className="w-8 h-8 text-primary" />
+            </div>
+            <h3 className="font-bold text-lg text-foreground">
+              {errorState === "not_found" ? "Profile not found" : "Couldn't load this profile"}
+            </h3>
+            <p className="text-sm text-muted-foreground">
+              {errorState === "not_found"
+                ? "This profile doesn't exist or is no longer available."
+                : "Something went wrong while loading it. Please try again."}
+            </p>
+            <Button variant="outline" onClick={() => router.back()}>Go back</Button>
+          </div>
+        </main>
       </div>
     );
   }
@@ -333,19 +361,21 @@ export default function PublicProfilePage() {
                     </div>
                   </div>
 
+                  {(profile.values?.length ?? 0) > 0 && (
                   <div className="space-y-4">
                     <div className="flex items-center gap-2">
                       <Heart className="w-4 h-4 text-primary" />
                       <span className="font-black uppercase text-[10px] tracking-widest text-foreground">Values</span>
                     </div>
                     <div className="flex flex-wrap gap-2">
-                      {(profile.values || ["Honesty", "Growth", "Adventure"]).map((val: string) => (
+                      {(profile.values || []).map((val: string) => (
                         <span key={val} className="px-4 py-1.5 rounded-full bg-secondary/20 text-foreground font-bold text-xs">
                           {val}
                         </span>
                       ))}
                     </div>
                   </div>
+                  )}
                 </div>
 
                   {/* Recent Aura Section */}

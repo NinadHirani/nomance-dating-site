@@ -3,7 +3,8 @@
 import type { PostRow, ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
-import { getActiveUser, DEMO_USER, type CurrentUser } from "@/lib/auth-helper";
+import { isDemoContext } from "@/lib/demo-mode";
+import { getActiveUser, DEMO_USER, minimalProfileFrom, type CurrentUser } from "@/lib/auth-helper";
 import { LoadingScreen } from "@/components/loading-screen";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
@@ -81,7 +82,8 @@ export default function ProfilePage() {
           if (data) {
             setProfile({ ...data, ...(localDraft || {}) });
           } else {
-            setProfile(localDraft || DEMO_USER);
+            // Real user with no profile row yet: auth identity only, no demo data.
+            setProfile(localDraft || minimalProfileFrom(activeUser));
           }
 
           const { data: postsData } = await supabase
@@ -123,13 +125,14 @@ export default function ProfilePage() {
             ? Math.round((totalMatches / (sparksGiven + sparksReceived)) * 100) 
             : 50;
 
+          // Real counts only: no invented defaults.
           setStats({
-            sparksReceived: sparksReceived || 4,
-            sparksGiven: sparksGiven || 7,
-            matchRate: matchRate || 50,
-            totalMatches: totalMatches || 2,
-            profileViews: profileViewsCount || 19,
-            messagesExchanged: messagesData?.length || 12,
+            sparksReceived,
+            sparksGiven,
+            matchRate,
+            totalMatches,
+            profileViews: profileViewsCount || 0,
+            messagesExchanged: messagesData?.length || 0,
           });
 
           return;
@@ -138,20 +141,34 @@ export default function ProfilePage() {
         }
       }
 
-      // Offline / Demo fallback
-      setProfile(localDraft || DEMO_USER);
-      setStats({
-        sparksReceived: 4,
-        sparksGiven: 7,
-        matchRate: 50,
-        totalMatches: 2,
-        profileViews: 19,
-        messagesExchanged: 12,
-      });
+      // Offline / Demo fallback: demo numbers only in demo mode. Real users get
+      // their auth identity and zeroed stats, never fake engagement.
+      if (isDemoContext(activeUser)) {
+        setProfile(localDraft || DEMO_USER);
+        setStats({
+          sparksReceived: 4,
+          sparksGiven: 7,
+          matchRate: 50,
+          totalMatches: 2,
+          profileViews: 19,
+          messagesExchanged: 12,
+        });
+      } else {
+        setProfile(localDraft || minimalProfileFrom(activeUser));
+        setStats({
+          sparksReceived: 0,
+          sparksGiven: 0,
+          matchRate: 0,
+          totalMatches: 0,
+          profileViews: 0,
+          messagesExchanged: 0,
+        });
+      }
 
     } catch (error: unknown) {
       console.error("Error fetching profile:", error);
-      setProfile(DEMO_USER);
+      // Leave whatever was loaded in place; never substitute demo data for a
+      // real user on a hard failure.
     } finally {
       setLoading(false);
     }
@@ -500,7 +517,7 @@ export default function ProfilePage() {
                             <div className="absolute top-3 left-3 z-10">
                               <DropdownMenu>
                                 <DropdownMenuTrigger asChild>
-                                  <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full bg-background/80 backdrop-blur-xl hover:bg-background/95">
+                                  <Button variant="ghost" size="icon" aria-label="More options" className="h-8 w-8 rounded-full bg-background/80 backdrop-blur-xl hover:bg-background/95">
                                     <MoreHorizontal className="w-4 h-4" />
                                   </Button>
                                 </DropdownMenuTrigger>

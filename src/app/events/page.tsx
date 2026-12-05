@@ -4,6 +4,7 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import type { EventRow, RoomRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -17,6 +18,13 @@ import { LoadingScreen } from "@/components/loading-screen";
 import { Calendar, MapPin, Users, Zap, Video, Coffee, Palette, BookOpen, Heart, Clock, ChevronRight, Plus, Loader2, Search } from "lucide-react";
 import { toast } from "sonner";
 import { useRouter } from "next/navigation";
+import {
+  eventJoinDecision,
+  roomJoinDecision,
+  mapJoinEventError,
+  isMissingRpcError,
+  eventMatchesTab,
+} from "@/lib/events-rooms";
 
 const SAMPLE_EVENTS = [
   {
@@ -29,7 +37,7 @@ const SAMPLE_EVENTS = [
     max_participants: 12,
     current_participants: 8,
     interest_tags: ["Coffee", "Conversation", "Casual"],
-    host: { name: "Sarah M.", avatar: null },
+    host: { full_name: "Sarah M.", avatar_url: null },
   },
   {
     id: "2",
@@ -41,7 +49,7 @@ const SAMPLE_EVENTS = [
     max_participants: 20,
     current_participants: 14,
     interest_tags: ["Speed Dating", "Online", "Structured"],
-    host: { name: "Nomance Team", avatar: null },
+    host: { full_name: "Nomance Team", avatar_url: null },
   },
   {
     id: "3",
@@ -53,7 +61,7 @@ const SAMPLE_EVENTS = [
     max_participants: 15,
     current_participants: 11,
     interest_tags: ["Hiking", "Outdoors", "Active"],
-    host: { name: "Mike R.", avatar: null },
+    host: { full_name: "Mike R.", avatar_url: null },
   },
   {
     id: "4",
@@ -65,7 +73,7 @@ const SAMPLE_EVENTS = [
     max_participants: 25,
     current_participants: 18,
     interest_tags: ["Books", "Psychology", "Growth"],
-    host: { name: "Emma L.", avatar: null },
+    host: { full_name: "Emma L.", avatar_url: null },
   },
 ];
 
@@ -94,6 +102,19 @@ export default function EventsPage() {
   const [searchQuery, setSearchQuery] = useState("");
   const [showCreateEvent, setShowCreateEvent] = useState(false);
   const [creatingEvent, setCreatingEvent] = useState(false);
+  const [showCreateRoom, setShowCreateRoom] = useState(false);
+  const [creatingRoom, setCreatingRoom] = useState(false);
+  // Real participant counts keyed by event id, fetched from event_participants
+  // (Phase 6 review fix): the list query does not aggregate them, so the UI
+  // never guesses current_participants.
+  const [eventCounts, setEventCounts] = useState<Record<string, number>>({});
+  const [memberCounts, setMemberCounts] = useState<Record<string, number>>({});
+  const [newRoom, setNewRoom] = useState({
+    name: "",
+    description: "",
+    topic: "",
+    invite_only: false,
+  });
   const [newEvent, setNewEvent] = useState({
     title: "",
     description: "",
@@ -106,17 +127,28 @@ export default function EventsPage() {
 
   const fetchEventsAndRooms = async (currentUser?: CurrentUser | null) => {
     const activeUser = currentUser || user;
+    // Demo isolation (Phase 2): guest mode / unconfigured Supabase get the
+    // demo dataset and nothing else. Authenticated users get REAL rows with
+    // real empty states; the demo samples are never substituted for them,
+    // including on errors.
+    if (isDemoContext(activeUser)) {
+      setEvents(SAMPLE_EVENTS);
+      setRooms(INTEREST_ROOMS);
+      setLoading(false);
+      return;
+    }
     try {
       if (isSupabaseConfigured()) {
-        // Fetch Events with correct relationship reference
-        let eventsResult = null;
+        // Fetch Events with the host profile join; fall back to a plain
+        // select if the embedded join shape is unavailable.
+        let eventsResult: EventRow[] | null = null;
         try {
           const { data, error } = await supabase
             .from('events')
             .select('*, host:profiles!created_by(full_name, avatar_url)')
             .order('event_date', { ascending: true });
-          if (!error && data && data.length > 0) {
-            eventsResult = data;
+          if (!error && data) {
+            eventsResult = data as EventRow[];
           }
         } catch (e) {
           console.warn("Event host join failed, trying plain events query:", e);
@@ -127,20 +159,55 @@ export default function EventsPage() {
             .from('events')
             .select('*')
             .order('event_date', { ascending: true });
-          if (data && data.length > 0) {
-            eventsResult = data;
-          }
+          eventsResult = (data as EventRow[]) || [];
         }
 
-        setEvents(eventsResult || SAMPLE_EVENTS);
+        // Phase 6 review fix: real participant counts from event_participants
+        // (grouped client-side over the fetched event ids). Rows get the real
+        // count; an event with no rows shows 0, never a stale guess.
+        const eventIds = eventsResult.map((e) => e.id);
+        const countsByEvent: Record<string, number> = {};
+        if (eventIds.length > 0) {
+          const { data: participantRows } = await supabase
+            .from('event_participants')
+            .select('event_id')
+            .in('event_id', eventIds);
+          for (const row of participantRows || []) {
+            countsByEvent[row.event_id] = (countsByEvent[row.event_id] || 0) + 1;
+          }
+        }
+        setEventCounts(countsByEvent);
+        setEvents(
+          eventsResult.map((e) => ({
+            ...e,
+            current_participants: countsByEvent[e.id] ?? 0,
+          }))
+        );
 
         // Fetch Rooms
         const { data: roomsData } = await supabase
           .from('interest_rooms')
           .select('*')
           .order('name', { ascending: true });
-        
-        setRooms((roomsData && roomsData.length > 0) ? roomsData : INTEREST_ROOMS);
+
+        setRooms((roomsData as RoomRow[]) || []);
+
+        // Member counts for the rooms the caller can see (open rooms plus
+        // their own invite-only rooms under the privacy policies).
+        const roomIds = (roomsData || []).map((r) => r.id);
+        if (roomIds.length > 0) {
+          const { data: memberRows } = await supabase
+            .from('room_members')
+            .select('room_id')
+            .in('room_id', roomIds);
+          const counts: Record<string, number> = {};
+          for (const row of memberRows || []) {
+            counts[row.room_id] = (counts[row.room_id] || 0) + 1;
+          }
+          setMemberCounts(counts);
+        } else {
+          setMemberCounts({});
+        }
 
         if (activeUser?.id) {
           // Fetch Joined Events
@@ -148,7 +215,7 @@ export default function EventsPage() {
             .from('event_participants')
             .select('event_id')
             .eq('user_id', activeUser.id);
-          
+
           setJoinedEvents(joinedEventsData?.map(j => j.event_id) || []);
 
           // Fetch Joined Rooms
@@ -156,18 +223,21 @@ export default function EventsPage() {
             .from('room_members')
             .select('room_id')
             .eq('user_id', activeUser.id);
-          
+
           setJoinedRooms(joinedRoomsData?.map(j => j.room_id) || []);
         }
       } else {
-        // Offline / Demo Mode
-        setEvents(SAMPLE_EVENTS);
-        setRooms(INTEREST_ROOMS);
+        setEvents([]);
+        setRooms([]);
+        setMemberCounts({});
+        setEventCounts({});
       }
     } catch (error) {
       console.error("Error fetching events:", error);
-      setEvents(SAMPLE_EVENTS);
-      setRooms(INTEREST_ROOMS);
+      setEvents([]);
+      setRooms([]);
+      setMemberCounts({});
+      setEventCounts({});
     } finally {
       setLoading(false);
     }
@@ -211,7 +281,7 @@ export default function EventsPage() {
   const handleJoinEvent = async (eventId: string) => {
     if (!user) return;
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       if (joinedEvents.includes(eventId)) {
         setJoinedEvents(prev => prev.filter(id => id !== eventId));
         toast.info("You've left the event");
@@ -224,38 +294,76 @@ export default function EventsPage() {
 
     try {
       if (joinedEvents.includes(eventId)) {
-        await supabase
+        const { error } = await supabase
           .from('event_participants')
           .delete()
           .eq('event_id', eventId)
           .eq('user_id', user.id);
-        
+        if (error) throw error;
+
         setJoinedEvents(prev => prev.filter(id => id !== eventId));
         toast.info("You've left the event");
       } else {
-        await supabase
+        // Client-side preflight over the REAL participant count; the DB-side
+        // guard (join_event RPC from migration/phase6-events-capacity.sql) is
+        // authoritative for capacity and races once the owner applies it.
+        const decision = eventJoinDecision(
+          events.find(e => e.id === eventId),
+          eventCounts[eventId]
+        );
+        if (!decision.allowed) {
+          toast.error(decision.reason);
+          return;
+        }
+
+        // Duplicate preflight: an existing membership is "already in", not an
+        // error, and the unique (event_id, user_id) constraint is the backstop.
+        const { data: existing } = await supabase
           .from('event_participants')
-          .insert({ event_id: eventId, user_id: user.id });
-        
+          .select('event_id')
+          .eq('event_id', eventId)
+          .eq('user_id', user.id)
+          .maybeSingle();
+        if (existing) {
+          setJoinedEvents(prev => (prev.includes(eventId) ? prev : [...prev, eventId]));
+          toast.info("You're already in this event");
+          return;
+        }
+
+        // Guarded RPC first (atomic capacity + idempotent insert); fall back
+        // to the direct insert when the guarded function is not deployed yet.
+        const { error: rpcErr } = await supabase.rpc('join_event', { p_event_id: eventId });
+        let joinError = rpcErr;
+        if (joinError && isMissingRpcError(joinError)) {
+          const { error } = await supabase
+            .from('event_participants')
+            .insert({ event_id: eventId, user_id: user.id });
+          joinError = error;
+        }
+
+        if (joinError) {
+          const mapped = mapJoinEventError(joinError);
+          toast.error(mapped.message);
+          if (mapped.alreadyJoined) {
+            setJoinedEvents(prev => (prev.includes(eventId) ? prev : [...prev, eventId]));
+          }
+          return;
+        }
+
         setJoinedEvents(prev => [...prev, eventId]);
         toast.success("You're in! Check your email for details.");
       }
     } catch (error) {
-      // Graceful local update
-      if (joinedEvents.includes(eventId)) {
-        setJoinedEvents(prev => prev.filter(id => id !== eventId));
-        toast.info("You've left the event");
-      } else {
-        setJoinedEvents(prev => [...prev, eventId]);
-        toast.success("You're in! Check your email for details.");
-      }
+      // Honest failure: nothing is faked as joined or left.
+      console.warn("Event join/leave failed:", error);
+      toast.error("That didn't go through. Please try again.");
     }
   };
 
   const handleJoinRoom = async (roomId: string) => {
     if (!user) return;
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       if (joinedRooms.includes(roomId)) {
         setJoinedRooms(prev => prev.filter(id => id !== roomId));
         toast.info("You've left the room");
@@ -268,36 +376,114 @@ export default function EventsPage() {
 
     try {
       if (joinedRooms.includes(roomId)) {
-        await supabase
+        const { error } = await supabase
           .from('room_members')
           .delete()
           .eq('room_id', roomId)
           .eq('user_id', user.id);
-        
+        if (error) throw error;
+
         setJoinedRooms(prev => prev.filter(id => id !== roomId));
         toast.info("You've left the room");
       } else {
-        await supabase
+        // Invite-only rooms are visible only to their creator and members
+        // (phase 3 privacy policies); this guard is belt-and-braces.
+        const decision = roomJoinDecision(rooms.find(r => r.id === roomId), user.id, joinedRooms.includes(roomId));
+        if (!decision.allowed) {
+          toast.error(decision.reason);
+          return;
+        }
+        const { error } = await supabase
           .from('room_members')
           .insert({ room_id: roomId, user_id: user.id });
-        
+        if (error) throw error;
+
         setJoinedRooms(prev => [...prev, roomId]);
         toast.success("Welcome to the community!");
       }
     } catch (error) {
-      if (joinedRooms.includes(roomId)) {
-        setJoinedRooms(prev => prev.filter(id => id !== roomId));
-        toast.info("You've left the room");
-      } else {
-        setJoinedRooms(prev => [...prev, roomId]);
-        toast.success("Welcome to the community!");
-      }
+      // Honest failure: nothing is faked as joined or left.
+      console.warn("Room join/leave failed:", error);
+      toast.error("That didn't go through. Please try again.");
     }
   };
 
   const formatDate = (dateStr: string) => {
     const date = new Date(dateStr);
     return date.toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' });
+  };
+
+  const handleCreateRoom = async () => {
+    if (!user || !newRoom.name.trim()) {
+      toast.error("Please give the room a name");
+      return;
+    }
+
+    setCreatingRoom(true);
+    try {
+      if (isDemoContext(user)) {
+        const localRoom = {
+          id: `local-room-${Date.now()}`,
+          name: newRoom.name.trim(),
+          description: newRoom.description.trim() || null,
+          topic: newRoom.topic.trim() || null,
+          invite_only: newRoom.invite_only,
+          is_active: true,
+          created_by: user.id,
+          members: 1,
+        };
+        setRooms(prev => [localRoom as unknown as RoomRow, ...prev]);
+        setJoinedRooms(prev => [...prev, localRoom.id]);
+        toast.success("Room created");
+        setShowCreateRoom(false);
+        setNewRoom({ name: "", description: "", topic: "", invite_only: false });
+        return;
+      }
+
+      const { data, error } = await supabase
+        .from("interest_rooms")
+        .insert({
+          name: newRoom.name.trim(),
+          description: newRoom.description.trim() || null,
+          topic: newRoom.topic.trim() || null,
+          invite_only: newRoom.invite_only,
+          is_active: true,
+          created_by: user.id,
+        })
+        .select();
+
+      if (error) throw error;
+
+      // Phase 6 review fix: no invitation flow exists yet (no invite table or
+      // invitee UI), so the copy must not promise invitees.
+      toast.success(newRoom.invite_only
+        ? "Invite-only room created. Only you can see it for now (invitations aren't supported yet)."
+        : "Room created! People will see it in the rooms list.");
+
+      // Creator is the room's first real member so member counts are honest.
+      if (data && data.length > 0) {
+        const { error: memberErr } = await supabase
+          .from('room_members')
+          .insert({ room_id: data[0].id as string, user_id: user.id });
+        if (memberErr) {
+          // The room itself saved and the creator still sees it via the
+          // created_by policy; membership can be re-established on retry.
+          console.warn("Creator room membership insert failed:", memberErr);
+        }
+      }
+      setShowCreateRoom(false);
+      setNewRoom({ name: "", description: "", topic: "", invite_only: false });
+      if (data && data.length > 0) {
+        setJoinedRooms(prev => [...prev, data[0].id as string]);
+      }
+      await fetchEventsAndRooms(user);
+    } catch (error: unknown) {
+      // Honest failure: the room is NOT kept locally pretending it saved.
+      console.warn("Room creation failed:", error);
+      toast.error("Room creation failed. Please try again.");
+    } finally {
+      setCreatingRoom(false);
+    }
   };
 
   const handleCreateEvent = async () => {
@@ -308,13 +494,13 @@ export default function EventsPage() {
 
     setCreatingEvent(true);
     try {
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         const localEvent = {
           id: `local-event-${Date.now()}`,
           ...newEvent,
           current_participants: 1,
           interest_tags: ["Singles", "Community"],
-          host: { name: user.email?.split('@')[0] || "You", avatar: null },
+          host: { full_name: user.email?.split('@')[0] || "You", avatar_url: null },
         };
         setEvents(prev => [localEvent, ...prev]);
         toast.success("Event created! People will see it in the discovery feed.");
@@ -345,13 +531,30 @@ export default function EventsPage() {
 
       if (error) throw error;
 
+      // Phase 6 review fix: persist the host as the first participant right
+      // here, so counts are real after a reload. If the membership insert
+      // fails, the just-created event is removed again (own-row policy):
+      // an event without its host as a participant would under-count and
+      // could be overbooked.
+      if (data && data.length > 0) {
+        const createdEventId = data[0].id as string;
+        const { error: hostErr } = await supabase
+          .from('event_participants')
+          .insert({ event_id: createdEventId, user_id: user.id });
+        if (hostErr) {
+          console.warn("Host membership insert failed, removing the unhosted event:", hostErr);
+          await supabase.from('events').delete().eq('id', createdEventId);
+          throw hostErr;
+        }
+      }
+
       if (data && data.length > 0) {
         const newEventData = {
           id: data[0].id,
           ...newEvent,
           current_participants: 1,
           interest_tags: [],
-          host: { name: "You", avatar: null },
+          host: { full_name: "You", avatar_url: null },
         };
 
         setEvents(prev => [newEventData, ...prev]);
@@ -367,17 +570,9 @@ export default function EventsPage() {
         });
       }
     } catch (error: unknown) {
-      console.warn("Notice: Saved event locally:", error);
-      const localEvent = {
-        id: `local-event-${Date.now()}`,
-        ...newEvent,
-        current_participants: 1,
-        interest_tags: ["Singles", "Community"],
-        host: { name: "You", avatar: null },
-      };
-      setEvents(prev => [localEvent, ...prev]);
-      toast.success("Event created! People will see it in the discovery feed.");
-      setShowCreateEvent(false);
+      // Honest failure: the event is NOT kept locally pretending it saved.
+      console.warn("Event creation failed:", error);
+      toast.error("Event creation failed. Please try again.");
     } finally {
       setCreatingEvent(false);
     }
@@ -537,7 +732,7 @@ export default function EventsPage() {
               </div>
 
               <div className="grid md:grid-cols-2 gap-6">
-                {filteredEvents.filter(e => e.event_type === 'meetup').map((event) => (
+                {filteredEvents.filter(e => eventMatchesTab(e.event_type, "events")).map((event) => (
                   <Card key={event.id} className="border-border bg-card overflow-hidden hover:shadow-lg transition-all">
                     <CardHeader className="pb-3">
                         <div className="flex justify-between items-start">
@@ -607,7 +802,7 @@ export default function EventsPage() {
               </div>
 
               <div className="grid md:grid-cols-2 gap-6">
-                {filteredEvents.filter(e => e.event_type === 'speed_dating').map((event) => (
+                {filteredEvents.filter(e => eventMatchesTab(e.event_type, "speed")).map((event) => (
                   <Card key={event.id} className="border-border bg-card overflow-hidden hover:shadow-lg transition-all border-2 border-purple-200">
                     <CardHeader className="bg-purple-500/5">
                       <div className="flex justify-between items-start">
@@ -674,10 +869,60 @@ export default function EventsPage() {
             <TabsContent value="rooms" className="space-y-6">
               <div className="flex justify-between items-center">
                 <h2 className="text-xl font-black tracking-tighter text-primary">Interest-Based Rooms</h2>
-                <Button variant="outline" className="rounded-full border-primary text-primary hover:bg-primary/10">
-                  <Plus className="w-4 h-4 mr-2" />
-                  Create Room
-                </Button>
+                <Dialog open={showCreateRoom} onOpenChange={setShowCreateRoom}>
+                  <DialogTrigger asChild>
+                    <Button variant="outline" className="rounded-full border-primary text-primary hover:bg-primary/10">
+                      <Plus className="w-4 h-4 mr-2" />
+                      Create Room
+                    </Button>
+                  </DialogTrigger>
+                  <DialogContent className="max-w-md">
+                    <DialogHeader>
+                      <DialogTitle>Create an Interest Room</DialogTitle>
+                      <DialogDescription>Gather people around a shared interest. Toggle invite-only to keep the room private to you for now (invitations aren&apos;t supported yet).</DialogDescription>
+                    </DialogHeader>
+                    <div className="space-y-4">
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium">Room Name *</label>
+                        <Input
+                          placeholder="e.g., Quantum Computing Club"
+                          value={newRoom.name}
+                          onChange={(e) => setNewRoom(prev => ({ ...prev, name: e.target.value }))}
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium">Description</label>
+                        <Textarea
+                          placeholder="What will this room be about?"
+                          value={newRoom.description}
+                          onChange={(e) => setNewRoom(prev => ({ ...prev, description: e.target.value }))}
+                          className="min-h-[70px]"
+                        />
+                      </div>
+                      <div className="space-y-2">
+                        <label className="text-sm font-medium">Topic</label>
+                        <Input
+                          placeholder="e.g., Technology"
+                          value={newRoom.topic}
+                          onChange={(e) => setNewRoom(prev => ({ ...prev, topic: e.target.value }))}
+                        />
+                      </div>
+                      <label className="flex items-center gap-2 text-sm font-medium">
+                        <input
+                          type="checkbox"
+                          checked={newRoom.invite_only}
+                          onChange={(e) => setNewRoom(prev => ({ ...prev, invite_only: e.target.checked }))}
+                          className="accent-primary"
+                        />
+                        Invite-only (only people you let in can see and join)
+                      </label>
+                      <Button onClick={handleCreateRoom} disabled={creatingRoom} className="w-full">
+                        {creatingRoom ? <Loader2 className="w-4 h-4 mr-2 animate-spin" /> : <Plus className="w-4 h-4 mr-2" />}
+                        {creatingRoom ? "Creating..." : "Create Room"}
+                      </Button>
+                    </div>
+                  </DialogContent>
+                </Dialog>
               </div>
 
               <div className="grid md:grid-cols-2 lg:grid-cols-3 gap-4">
@@ -693,11 +938,20 @@ export default function EventsPage() {
                           <Users className="w-6 h-6" />
                         </div>
                         <div className="flex-grow">
-                          <h3 className="font-black tracking-tighter text-primary">{room.name}</h3>
+                          <div className="flex items-center gap-2">
+                            <h3 className="font-black tracking-tighter text-primary">{room.name}</h3>
+                            {room.invite_only && (
+                              <Badge variant="secondary" className="bg-amber-500/10 text-amber-600 text-[10px] border-none">
+                                Invite only
+                              </Badge>
+                            )}
+                          </div>
                           <div className="flex items-center gap-2 text-sm text-muted-foreground">
                             <Users className="w-3 h-3" />
-                            {/* In a real app we'd join to get member count */}
-                            Join the discussion
+                            {room.members ?? memberCounts[room.id] ?? 0} members
+                            {user && room.created_by === user.id && (
+                              <span className="text-primary text-xs">· you created this room</span>
+                            )}
                             {room.is_active && (
                               <span className="flex items-center gap-1 text-green-600">
                                 <span className="w-2 h-2 bg-green-500 rounded-full animate-pulse" />
@@ -717,7 +971,7 @@ export default function EventsPage() {
               <div className="mt-8">
                 <h3 className="text-lg font-black tracking-tighter text-primary mb-4">Upcoming Discussions</h3>
                 <div className="space-y-4">
-                  {filteredEvents.filter(e => e.event_type === 'interest_room').map((event) => (
+                  {filteredEvents.filter(e => eventMatchesTab(e.event_type, "rooms")).map((event) => (
                     <Card key={event.id} className="border-border bg-card">
                       <CardContent className="p-4">
                         <div className="flex items-center justify-between">

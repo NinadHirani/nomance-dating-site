@@ -3,18 +3,12 @@ import type { SupabaseClient } from "@supabase/supabase-js";
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getErrorMessage } from "@/lib/utils";
+import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin } from "@/lib/api-auth";
 
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
 
-function getSupabaseAdmin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key || key.includes("YOUR_")) {
-    return null;
-  }
-  return createClient(url, key);
-}
+// getSupabaseAdmin now comes from @/lib/api-auth (Phase 4).
 
 interface ScoreFactors {
   hasPhotos: boolean;
@@ -122,35 +116,28 @@ export async function POST(request: NextRequest) {
   try {
     const supabaseAdmin = getSupabaseAdmin();
     if (!supabaseAdmin) {
+      if (!isGuestRequest(request)) {
+        return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
+      }
       return NextResponse.json({ success: true, user_id: "demo", score: 100, message: "Demo mode: default score applied" });
     }
 
-    // Optional: validate a secret key for cron security
+    // Phase 4 (D8): authenticated callers may recalculate ONLY their own score;
+    // batch recalculation is a server-side job, not a client endpoint.
+    const auth = await requireUser(request);
+    if ("response" in auth) return auth.response;
+    const limited = await enforceRateLimit(request, "quality-score", 5, 60000, auth.context.userId);
+    if (limited) return limited;
+
     const body = await request.json().catch(() => ({}));
     const userId = body.user_id;
 
-    // If a specific user ID is provided, update just that user
-    if (userId) {
-      const newScore = await updateUserScore(supabaseAdmin, userId);
-      return NextResponse.json({ success: true, user_id: userId, score: newScore });
+    if (userId && userId !== auth.context.userId) {
+      return NextResponse.json({ error: "Forbidden: you may only recalculate your own score" }, { status: 403 });
     }
 
-    // Otherwise, batch update all active users
-    const { data: profiles, error } = await supabaseAdmin
-      .from("profiles")
-      .select("id")
-      .order("last_active", { ascending: false, nullsFirst: false })
-      .limit(500);
-
-    if (error) throw error;
-
-    let updated = 0;
-    for (const profile of profiles || []) {
-      await updateUserScore(supabaseAdmin, profile.id);
-      updated++;
-    }
-
-    return NextResponse.json({ success: true, updated });
+    const newScore = await updateUserScore(supabaseAdmin, userId || auth.context.userId);
+    return NextResponse.json({ success: true, user_id: userId || auth.context.userId, score: newScore });
   } catch (error: unknown) {
     console.error("Quality score update error:", error);
     return NextResponse.json(
@@ -164,10 +151,9 @@ export async function POST(request: NextRequest) {
 export async function GET() {
   return NextResponse.json({
     status: "ok",
-    description: "POST to this endpoint to trigger quality score recalculation",
+    description: "POST to this endpoint to recalculate your own quality score (authentication required)",
     params: {
-      "user_id (optional)": "UUID - recalculate for specific user",
-      "no params": "Batch recalculate for all active users",
+      "user_id (optional)": "UUID - must match the authenticated user",
     },
   });
 }

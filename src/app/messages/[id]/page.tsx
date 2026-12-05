@@ -4,8 +4,15 @@ import type { RealtimeChannel } from "@supabase/supabase-js";
 import type { MatchRow, MessageRow, ProfileRow } from "@/types/models";
 import { useState, useEffect, use, useRef, useCallback } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { sanitizeMessageContent } from "@/lib/message-sanitizer";
+import {
+  buildOptimisticMessage,
+  applySendSuccess,
+  markSendFailed,
+  dedupeRealtimeEcho,
+} from "@/lib/message-state";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
-import { DEMO_MATCHES, DEMO_PROFILES } from "@/lib/demo-data";
+import { DEMO_MATCHES } from "@/lib/demo-data";
 import { Navbar } from "@/components/navbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -40,6 +47,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
   const [showDatePlanner, setShowDatePlanner] = useState(false);
   const [isTyping, setIsTyping] = useState(false);
   const [otherUserTyping, setOtherUserTyping] = useState(false);
+  const [unavailable, setUnavailable] = useState(false);
   const [otherUserOnline, setOtherUserOnline] = useState(false);
   const scrollRef = useRef<HTMLDivElement>(null);
   const typingTimeoutRef = useRef<NodeJS.Timeout | null>(null);
@@ -69,10 +77,13 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
         if (!mounted) return;
         setUser(activeUser);
 
-        // Check if this is a demo match or Supabase is unconfigured
-        const demoMatch = DEMO_MATCHES.find(m => m.id === matchId) || (matchId.startsWith("m") ? DEMO_MATCHES[0] : null);
-        
-        if (demoMatch || !isSupabaseConfigured()) {
+        // Demo mode is explicit only: Supabase unconfigured, or the user entered
+        // through the guest/demo entry. Real authenticated users never get demo data,
+        // no matter what the id in the URL looks like.
+        const inDemoMode = !isSupabaseConfigured() || !!activeUser.is_guest;
+
+        if (inDemoMode) {
+          const demoMatch = DEMO_MATCHES.find(m => m.id === matchId) || null;
           const matchTarget = demoMatch || DEMO_MATCHES[0];
           setMatchInfo({
             id: matchId,
@@ -99,7 +110,14 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           return;
         }
 
-        // Live Supabase Mode
+        // Live Supabase Mode: a non-UUID id can never be a real match.
+        if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(matchId)) {
+          if (!mounted) return;
+          setUnavailable(true);
+          setLoading(false);
+          return;
+        }
+
         const { data: matchData, error: matchError } = await supabase
           .from("matches")
           .select("id, user_1, user_2, status")
@@ -107,30 +125,32 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           .single();
 
         if (matchError || !matchData || matchData.status !== 'accepted') {
-          // Fallback to demo match rather than hard crash
-          const fallbackMatch = DEMO_MATCHES[0];
-          setMatchInfo({
-            id: matchId,
-            user_1: fallbackMatch.user_1,
-            user_2: fallbackMatch.user_2,
-            status: 'accepted',
-            otherProfile: fallbackMatch.otherProfile,
-          });
-          setMessages(fallbackMatch.lastMessage ? [fallbackMatch.lastMessage] : []);
+          // Not found, not shared with this user, or not accepted: show a real
+          // unavailable state. Never fabricate a conversation.
+          if (!mounted) return;
+          setUnavailable(true);
           setLoading(false);
           return;
         }
 
         // Get the other user's profile
         const otherUserId = matchData.user_1 === activeUser.id ? matchData.user_2 : matchData.user_1;
-        const { data: otherProfile } = await supabase
+        const { data: otherProfile, error: profileError } = await supabase
           .from("profiles")
           .select("*")
           .eq("id", otherUserId)
           .single();
 
         if (!mounted) return;
-        setMatchInfo({ ...matchData, otherProfile: otherProfile || DEMO_PROFILES[0] });
+        if (!otherProfile) {
+          // The match exists but the counterpart's profile is missing or unreadable:
+          // show a real error state. Never substitute a fake profile.
+          console.warn("Counterpart profile unavailable:", profileError);
+          setUnavailable(true);
+          setLoading(false);
+          return;
+        }
+        setMatchInfo({ ...matchData, otherProfile });
 
         const { data: msgData } = await supabase
           .from("messages")
@@ -141,23 +161,21 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
         if (!mounted) return;
         setMessages(msgData || []);
 
+        // Delivery receipt for messages that reached this device from the other user.
         await supabase
           .from("messages")
-          .update({ seen_at: new Date().toISOString() })
+          .update({ delivered_at: new Date().toISOString() })
           .eq("match_id", matchId)
           .neq("sender_id", activeUser.id)
-          .is("seen_at", null);
+          .is("delivered_at", null);
 
+        // Seen receipts are stamped only while the conversation is open and the tab
+        // is actually visible: see the markSeen effect below.
         setupRealtimeSubscription(activeUser.id, otherUserId);
       } catch (error: unknown) {
         console.error("Messages fetch error:", error);
-        // Seamless fallback
-        const fallback = DEMO_MATCHES[0];
-        setMatchInfo({
-          ...fallback,
-          id: matchId,
-        });
-        setMessages(fallback.lastMessage ? [fallback.lastMessage] : []);
+        if (!mounted) return;
+        setUnavailable(true);
       } finally {
         if (mounted) setLoading(false);
       }
@@ -186,16 +204,21 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           console.log("New message received via realtime:", payload.new);
           if (!mounted) return;
           const incoming = payload.new as MessageRow;
-          setMessages(prev => {
-            if (prev.some(m => m.id === incoming.id)) return prev;
-            return [...prev, incoming];
-          });
+          setMessages(prev => dedupeRealtimeEcho(prev, incoming));
 
           if (payload.new.sender_id !== currentUserId) {
             await supabase
               .from("messages")
-              .update({ seen_at: new Date().toISOString() })
-              .eq("id", payload.new.id);
+              .update({ delivered_at: new Date().toISOString() })
+              .eq("id", payload.new.id)
+              .is("delivered_at", null);
+            // Seen only when the chat is actually visible to the recipient.
+            if (typeof document === "undefined" || document.visibilityState === "visible") {
+              await supabase
+                .from("messages")
+                .update({ seen_at: new Date().toISOString() })
+                .eq("id", payload.new.id);
+            }
           }
         })
         .on('postgres_changes', { 
@@ -252,6 +275,29 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
     }
   }, [user?.id]);
 
+  // Seen receipts are only stamped while this conversation is open AND the tab is
+  // actually visible, never speculatively in the background on load.
+  const markSeen = useCallback(async () => {
+    if (!user || !isSupabaseConfigured()) return;
+    if (typeof document !== "undefined" && document.visibilityState !== "visible") return;
+    await supabase
+      .from("messages")
+      .update({ seen_at: new Date().toISOString() })
+      .eq("match_id", matchId)
+      .neq("sender_id", user.id)
+      .is("seen_at", null);
+  }, [user, matchId]);
+
+  useEffect(() => {
+    if (loading || unavailable) return;
+    markSeen();
+    const onVisibility = () => {
+      if (document.visibilityState === "visible") markSeen();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    return () => document.removeEventListener("visibilitychange", onVisibility);
+  }, [loading, unavailable, markSeen, messages.length]);
+
   const handleTyping = async (e: React.ChangeEvent<HTMLInputElement>) => {
     setNewMessage(e.target.value);
     
@@ -268,31 +314,65 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
     }, 2000);
   };
 
+  // Live send: optimistic append, then persist as the authenticated sender.
+  // On failure nothing was saved anywhere: the bubble is marked failed and can be
+  // retried by tapping it.
+  const sendLive = useCallback(async (content: string) => {
+    if (!user || !isSupabaseConfigured()) return;
+    const optimisticMessage = buildOptimisticMessage(matchId, user.id, content);
+    setMessages(prev => [...prev, optimisticMessage]);
+
+    try {
+      const { data, error } = await supabase.from("messages").insert({
+        match_id: matchId,
+        sender_id: user.id,
+        content
+      }).select().single();
+
+      if (error) throw error;
+
+      if (data) {
+        setMessages(prev => applySendSuccess(prev, optimisticMessage.id, data as MessageRow));
+      }
+    } catch (err) {
+      console.error("Message send error:", err);
+      setMessages(prev => markSendFailed(prev, optimisticMessage.id));
+      toast.error("Message failed to send. Tap it to retry.");
+    }
+  }, [user, matchId]);
+
+  const retryFailedMessage = (failed: MessageRow) => {
+    setMessages(prev => prev.filter(m => m.id !== failed.id));
+    sendLive(failed.content);
+  };
+
   const handleSendMessage = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!newMessage.trim() || !user) return;
 
-    const messageContent = newMessage.trim();
+    // Strip control characters and cap length before anything is sent anywhere.
+    const messageContent = sanitizeMessageContent(newMessage);
+    if (!messageContent) return;
     setNewMessage("");
     setIsTyping(false);
     broadcastTyping(false);
     if (typingTimeoutRef.current) clearTimeout(typingTimeoutRef.current);
 
-    const optimisticMessage = {
-      id: `msg-${Date.now()}`,
-      match_id: matchId,
-      sender_id: user.id,
-      content: messageContent,
-      created_at: new Date().toISOString(),
-      seen_at: null,
-      _optimistic: false,
-    };
+    // Demo mode is explicit only (guest entry or unconfigured Supabase); never keyed
+    // on the id string.
+    if (!isSupabaseConfigured() || !!user?.is_guest) {
+      const optimisticMessage = {
+        id: `msg-${Date.now()}`,
+        match_id: matchId,
+        sender_id: user.id,
+        content: messageContent,
+        created_at: new Date().toISOString(),
+        seen_at: null,
+        _optimistic: false,
+      };
 
-    const nextMessages = [...messages, optimisticMessage];
-    setMessages(nextMessages);
-
-    // If offline/demo mode or demo match:
-    if (!isSupabaseConfigured() || matchId.startsWith("m") || matchId.startsWith("demo")) {
+      const nextMessages = [...messages, optimisticMessage];
+      setMessages(nextMessages);
       if (typeof window !== "undefined") {
         localStorage.setItem(`nomance_chat_${matchId}`, JSON.stringify(nextMessages));
       }
@@ -324,24 +404,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
       return;
     }
 
-    // Live Supabase insertion
-    try {
-      const { data, error } = await supabase.from("messages").insert({
-        match_id: matchId,
-        sender_id: user.id,
-        content: messageContent,
-        delivered_at: new Date().toISOString()
-      }).select().single();
-
-      if (error) {
-        console.error("Message send error:", error);
-        toast.error("Failed to send message to server, saved locally");
-      } else if (data) {
-        setMessages(prev => prev.map(m => m.id === optimisticMessage.id ? data : m));
-      }
-    } catch (err) {
-      console.warn("Message fallback:", err);
-    }
+    await sendLive(messageContent);
   };
 
   const suggestDate = (spot: typeof DATE_SPOTS[0]) => {
@@ -360,6 +423,22 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
     `What's one thing that always makes you feel like you can trust someone?`
   ] : ["Tell me something real about your day."];
 
+  if (unavailable) {
+    return (
+      <div className="min-h-screen bg-background flex flex-col">
+        <Navbar />
+        <main className="flex-grow flex flex-col items-center justify-center gap-4 p-6 text-center">
+          <AlertCircle className="w-10 h-10 text-muted-foreground" />
+          <h1 className="text-xl font-bold text-foreground">Conversation unavailable</h1>
+          <p className="text-sm text-muted-foreground max-w-sm">
+            This conversation does not exist or is not shared with your account.
+          </p>
+          <Button onClick={() => router.push('/messages')}>Back to messages</Button>
+        </main>
+      </div>
+    );
+  }
+
   if (loading) {
     return (
       <div className="min-h-screen flex items-center justify-center bg-background">
@@ -377,11 +456,11 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
           <div className="flex gap-4 flex-col lg:flex-row">
             <header className="bg-card p-3 rounded-2xl shadow-sm border border-border flex items-center justify-between mb-4">
               <div className="flex items-center gap-3">
-                <Button variant="ghost" size="icon" onClick={() => router.push('/messages')} className="md:hidden">
+                <Button variant="ghost" size="icon" aria-label="Go back" onClick={() => router.push('/messages')} className="md:hidden">
                   <ArrowLeft className="w-5 h-5" />
                 </Button>
                 <Avatar className="w-10 h-10 border border-primary/10">
-                  <AvatarImage src={matchInfo?.otherProfile?.avatar_url || `https://images.unsplash.com/photo-1500648767791-00dcc994a43e?q=80&w=200&auto=format&fit=crop`} />
+                  <AvatarImage src={matchInfo?.otherProfile?.avatar_url || undefined} />
                   <AvatarFallback className="bg-secondary text-primary">{matchInfo?.otherProfile?.full_name?.[0]}</AvatarFallback>
                 </Avatar>
                 <div>
@@ -450,16 +529,21 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
                       )}
                       <div className={`flex ${isOwn ? "justify-end" : "justify-start"}`}>
                         <div className="flex flex-col items-end max-w-[85%]">
-                          <div className={`p-3.5 rounded-2xl text-sm font-medium ${
-                            isOwn 
-                              ? `bg-primary text-primary-foreground rounded-tr-none shadow-sm ${msg._optimistic ? 'opacity-70' : ''}` 
-                              : "bg-secondary/30 text-foreground rounded-tl-none border border-border"
-                          }`}>
+                          <div
+                            onClick={msg._failed ? () => retryFailedMessage(msg) : undefined}
+                            title={msg._failed ? "Failed to send. Tap to retry." : undefined}
+                            className={`p-3.5 rounded-2xl text-sm font-medium ${
+                              isOwn 
+                                ? `bg-primary text-primary-foreground rounded-tr-none shadow-sm ${msg._optimistic ? 'opacity-70' : ''} ${msg._failed ? 'opacity-60 ring-1 ring-red-400' : ''}` 
+                                : "bg-secondary/30 text-foreground rounded-tl-none border border-border"
+                            }`}>
                             {msg.content}
                           </div>
                           {isOwn && (
                             <div className="mt-1 flex items-center gap-1 pr-1">
-                              {msg._optimistic ? (
+                              {msg._failed ? (
+                                <AlertCircle className="w-3 h-3 text-red-500" />
+                              ) : msg._optimistic ? (
                                 <Loader2 className="w-3 h-3 text-muted-foreground animate-spin" />
                               ) : msg.seen_at ? (
                                 <CheckCheck className="w-3 h-3 text-primary" />
@@ -467,7 +551,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
                                 <Check className="w-3 h-3 text-muted-foreground" />
                               )}
                               <span className="text-[9px] text-muted-foreground">
-                                {msg._optimistic ? 'Sending...' : msg.seen_at ? 'Seen' : 'Sent'}
+                                {msg._failed ? 'Failed. Tap to retry' : msg._optimistic ? 'Sending...' : msg.seen_at ? 'Seen' : 'Sent'}
                               </span>
                             </div>
                           )}
@@ -491,12 +575,13 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
               <div className="p-3 border-t border-border bg-secondary/5">
                 <form onSubmit={handleSendMessage} className="flex gap-2">
                   <Input 
+                    type="text"
                     placeholder="Message..." 
                     className="bg-background rounded-full h-11 border-border px-4 text-sm"
                     value={newMessage}
                     onChange={handleTyping}
                   />
-                  <Button type="submit" size="icon" disabled={!newMessage.trim()} className="h-11 w-11 rounded-full shrink-0 bg-primary hover:bg-primary/90 shadow-md transition-all active:scale-95">
+                  <Button type="submit" size="icon" aria-label="Send message" disabled={!newMessage.trim()} className="h-11 w-11 rounded-full shrink-0 bg-primary hover:bg-primary/90 shadow-md transition-all active:scale-95">
                     <Send className="w-5 h-5 text-primary-foreground" />
                   </Button>
                 </form>
@@ -517,7 +602,7 @@ export default function MessageDetailPage({ params }: { params: Promise<{ id: st
                       <MapPin className="w-5 h-5 text-primary" />
                       Date Planner
                     </CardTitle>
-                    <Button variant="ghost" size="icon" onClick={() => setShowDatePlanner(false)} className="h-8 w-8">
+                    <Button variant="ghost" size="icon" aria-label="Close" onClick={() => setShowDatePlanner(false)} className="h-8 w-8">
                       <X className="w-4 h-4" />
                     </Button>
                   </div>

@@ -1,24 +1,22 @@
 import { NextRequest, NextResponse } from "next/server";
 import { createClient } from "@supabase/supabase-js";
 import { getErrorMessage } from "@/lib/utils";
+import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin, resolveApiRouteMode } from "@/lib/api-auth";
 
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
 
-function getSupabaseAdmin() {
-  const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
-  if (!url || !key || key.includes("YOUR_")) {
-    return null;
-  }
-  return createClient(url, key);
-}
+// getSupabaseAdmin now comes from @/lib/api-auth (Phase 4).
 
 // GET: Fetch notifications for current user
 export async function GET(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
+    // Demo branch requires the EXPLICIT guest cookie and is IP rate limited;
+    // everything else goes through requireUser (503 without admin config,
+    // 401 without a valid session).
+    if (resolveApiRouteMode(request, Boolean(getSupabaseAdmin())).kind === "guest") {
+      const limited = await enforceRateLimit(request, "notifications-demo-get", 30, 60000);
+      if (limited) return limited;
       return NextResponse.json({
         notifications: [
           {
@@ -46,31 +44,26 @@ export async function GET(request: NextRequest) {
       });
     }
 
-    const authHeader = request.headers.get("authorization");
-    const token = authHeader?.replace("Bearer ", "");
+    const auth = await requireUser(request);
+    if ("response" in auth) return auth.response;
+    const { supabaseAdmin: db, userId } = auth.context;
 
-    if (!token) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const limited = await enforceRateLimit(request, "notifications", 60, 60000, userId);
+    if (limited) return limited;
 
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token);
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await db
       .from("notifications")
       .select("*")
-      .eq("user_id", user.id)
+      .eq("user_id", userId)
       .order("created_at", { ascending: false })
       .limit(50);
 
     if (error) throw error;
 
-    const { count: unreadCount } = await supabaseAdmin
+    const { count: unreadCount } = await db
       .from("notifications")
       .select("*", { count: "exact", head: true })
-      .eq("user_id", user.id)
+      .eq("user_id", userId)
       .is("read_at", null);
 
     return NextResponse.json({
@@ -89,22 +82,42 @@ export async function GET(request: NextRequest) {
 // POST: Create a notification (internal/admin use)
 export async function POST(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
+    // Demo branch requires the EXPLICIT guest cookie and is IP rate limited.
+    if (resolveApiRouteMode(request, Boolean(getSupabaseAdmin())).kind === "guest") {
+      const limited = await enforceRateLimit(request, "notifications-demo-post", 10, 60000);
+      if (limited) return limited;
+      const body = await request.json();
+      const { user_id, type, title } = body;
+      if (!user_id || !type || !title) {
+        return NextResponse.json(
+          { error: "Missing required fields: user_id, type, title" },
+          { status: 400 }
+        );
+      }
+      return NextResponse.json({ success: true, notification: { id: `notif-${Date.now()}`, ...body } });
+    }
+
+    // Any authenticated client may notify only itself; server-side flows use
+    // the service role directly. Prevents spoofed notifications.
+    const auth = await requireUser(request);
+    if ("response" in auth) return auth.response;
+    const { supabaseAdmin: db, userId } = auth.context;
+
     const body = await request.json();
     const { user_id, type, title, body: notifBody, metadata } = body;
-
     if (!user_id || !type || !title) {
       return NextResponse.json(
         { error: "Missing required fields: user_id, type, title" },
         { status: 400 }
       );
     }
-
-    if (!supabaseAdmin) {
-      return NextResponse.json({ success: true, notification: { id: `notif-${Date.now()}`, ...body } });
+    if (user_id !== userId) {
+      return NextResponse.json({ error: "Forbidden" }, { status: 403 });
     }
+    const limited = await enforceRateLimit(request, "notifications-post", 10, 60000, userId);
+    if (limited) return limited;
 
-    const { data, error } = await supabaseAdmin
+    const { data, error } = await db
       .from("notifications")
       .insert({
         user_id,
@@ -131,31 +144,28 @@ export async function POST(request: NextRequest) {
 // PATCH: Mark notifications as read
 export async function PATCH(request: NextRequest) {
   try {
-    const supabaseAdmin = getSupabaseAdmin();
-    if (!supabaseAdmin) {
+    // Demo branch requires the EXPLICIT guest cookie and is IP rate limited.
+    if (resolveApiRouteMode(request, Boolean(getSupabaseAdmin())).kind === "guest") {
+      const limited = await enforceRateLimit(request, "notifications-demo-patch", 30, 60000);
+      if (limited) return limited;
       return NextResponse.json({ success: true, message: "Marked as read (demo mode)" });
     }
+
+    const auth = await requireUser(request);
+    if ("response" in auth) return auth.response;
+    const { supabaseAdmin: db, userId } = auth.context;
 
     const body = await request.json();
     const { notification_ids, mark_all } = body;
 
-    const authHeader = request.headers.get("authorization");
-    const token = authHeader?.replace("Bearer ", "");
-
-    if (!token) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
-
-    const { data: { user }, error: authError } = await supabaseAdmin.auth.getUser(token);
-    if (authError || !user) {
-      return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
-    }
+    const limited = await enforceRateLimit(request, "notifications-patch", 60, 60000, userId);
+    if (limited) return limited;
 
     if (mark_all) {
-      const { error } = await supabaseAdmin
+      const { error } = await db
         .from("notifications")
         .update({ read_at: new Date().toISOString() })
-        .eq("user_id", user.id)
+        .eq("user_id", userId)
         .is("read_at", null);
 
       if (error) throw error;
@@ -163,11 +173,11 @@ export async function PATCH(request: NextRequest) {
     }
 
     if (notification_ids && Array.isArray(notification_ids)) {
-      const { error } = await supabaseAdmin
+      const { error } = await db
         .from("notifications")
         .update({ read_at: new Date().toISOString() })
         .in("id", notification_ids)
-        .eq("user_id", user.id);
+        .eq("user_id", userId);
 
       if (error) throw error;
       return NextResponse.json({ success: true, updated: notification_ids.length });

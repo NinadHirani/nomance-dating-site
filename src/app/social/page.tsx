@@ -5,6 +5,7 @@ import Link from "next/link";
 import { useState, useEffect, useRef } from "react";
 import { useRouter } from "next/navigation";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { DEMO_POSTS, DEMO_STORIES } from "@/lib/demo-data";
 import { Button } from "@/components/ui/button";
@@ -65,7 +66,7 @@ function InstagramCard({ post, user, handleMatchAction, handleBlock, setIsReport
         
         <DropdownMenu>
           <DropdownMenuTrigger asChild>
-            <Button variant="ghost" size="icon" className="h-8 w-8 rounded-full">
+            <Button variant="ghost" size="icon" aria-label="More options" className="h-8 w-8 rounded-full">
               <MoreHorizontal className="w-5 h-5 text-muted-foreground" />
             </Button>
           </DropdownMenuTrigger>
@@ -109,7 +110,7 @@ function InstagramCard({ post, user, handleMatchAction, handleBlock, setIsReport
         <div className="flex items-center gap-4">
           <Button 
             variant="ghost" 
-            size="icon" 
+            size="icon" aria-label="Like" 
             className="w-10 h-10 rounded-full hover:text-primary hover:bg-primary/10 transition-colors"
             onClick={() => handleMatchAction(post.profiles?.id, 'like', post.id)}
           >
@@ -117,7 +118,7 @@ function InstagramCard({ post, user, handleMatchAction, handleBlock, setIsReport
           </Button>
           {!isOwnPost && (
             <Link href={`/profile/${post.profiles?.id}`}>
-              <Button variant="ghost" size="icon" className="w-10 h-10 rounded-full hover:text-blue-500 hover:bg-blue-500/10 transition-colors">
+              <Button variant="ghost" size="icon" aria-label="Message directly" className="w-10 h-10 rounded-full hover:text-blue-500 hover:bg-blue-500/10 transition-colors">
                 <MessageCircle className="w-6 h-6" />
               </Button>
             </Link>
@@ -176,9 +177,10 @@ export default function SocialPage() {
     };
 
     const fetchData = async () => {
+    let activeUser: CurrentUser | null = null;
     try {
       setLoading(true);
-      const activeUser = await getActiveUser();
+      activeUser = await getActiveUser();
 
       if (!activeUser) {
         router.push("/auth");
@@ -187,7 +189,7 @@ export default function SocialPage() {
 
       setUser(activeUser);
 
-      if (!isSupabaseConfigured() || activeUser.id.startsWith("0000")) {
+      if (isDemoContext(activeUser)) {
         // Offline / Demo Mode
         setPosts(DEMO_POSTS);
         const demoGrouped = (DEMO_STORIES as StoryRow[]).reduce<Record<string, StoryGroup>>((acc, story) => {
@@ -225,7 +227,7 @@ export default function SocialPage() {
         .select("blocked_id, blocker_id")
         .or(`blocker_id.eq.${activeUser.id},blocked_id.eq.${activeUser.id}`);
       
-      const blockedUserIds = blocks?.map(b => b.blocker_id === activeUser.id ? b.blocked_id : b.blocker_id) || [];
+      const blockedUserIds = blocks?.map(b => b.blocker_id === activeUser?.id ? b.blocked_id : b.blocker_id) || [];
 
       const { data: postsData, error: postsError } = await supabase
         .from("posts")
@@ -245,7 +247,9 @@ export default function SocialPage() {
         `)
         .order("created_at", { ascending: false });
 
-      let filteredPosts = (postsData && postsData.length > 0) ? postsData : DEMO_POSTS;
+      // Real users get a genuinely empty feed when nothing is stored; demo
+      // content is demo-only.
+      let filteredPosts = (postsData && postsData.length > 0) ? postsData : (isDemoContext(activeUser) ? DEMO_POSTS : []);
       if (skippedIds.length > 0) {
         filteredPosts = filteredPosts.filter(p => !skippedIds.includes(p.id));
       }
@@ -261,7 +265,7 @@ export default function SocialPage() {
         .gt("expires_at", new Date().toISOString())
         .order("created_at", { ascending: true });
 
-      const rawStories = (storiesData && storiesData.length > 0) ? storiesData : DEMO_STORIES;
+      const rawStories = (storiesData && storiesData.length > 0) ? storiesData : (isDemoContext(activeUser) ? DEMO_STORIES : []);
       const groupedStories = (rawStories as StoryRow[]).reduce<Record<string, StoryGroup>>((acc, story) => {
         if (!acc[story.user_id]) {
           acc[story.user_id] = {
@@ -276,7 +280,8 @@ export default function SocialPage() {
       setStories(Object.values(groupedStories));
 
     } catch (error: unknown) {
-      console.warn("Fetch social fallback to demo:", error);
+      console.warn("Fetch social error:", error);
+      if (isDemoContext(activeUser)) {
       setPosts(DEMO_POSTS);
       const demoGrouped = (DEMO_STORIES as StoryRow[]).reduce<Record<string, StoryGroup>>((acc, story) => {
         if (!acc[story.user_id]) {
@@ -289,6 +294,11 @@ export default function SocialPage() {
         return acc;
       }, {});
       setStories(Object.values(demoGrouped));
+      } else {
+        setPosts([]);
+        setStories([]);
+        toast.error("Couldn't load your feed. Please try again.");
+      }
     } finally {
       setLoading(false);
     }
@@ -344,7 +354,7 @@ export default function SocialPage() {
       // Update like count locally immediately
       setPosts(prev => prev.map(p => p.id === postId ? { ...p, likes_count: (p.likes_count || 0) + 1 } : p));
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         toast.success("Spark sent! ✨");
         return;
       }
@@ -383,7 +393,7 @@ export default function SocialPage() {
       const file = e.target.files?.[0];
       if (!file || !user) return;
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         const objectUrl = URL.createObjectURL(file);
         setNewPostImage(objectUrl);
         setNewPostMediaType(getMediaType(file));
@@ -435,7 +445,7 @@ export default function SocialPage() {
 
       setSendingStoryReply(true);
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         setStoryReply("");
         setSelectedStory(null);
         toast.success("Reply sent to match!");
@@ -496,7 +506,7 @@ export default function SocialPage() {
         return;
       }
 
-      if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+      if (isDemoContext(user)) {
         const newPost = {
           id: `local-post-${Date.now()}`,
           user_id: user.id,
@@ -556,7 +566,7 @@ export default function SocialPage() {
         setIsCreatingPost(false);
         toast.success("Your aura has been shared!");
       } catch (error: unknown) {
-        console.warn("Notice: Post saved to local feed:", error);
+        console.warn("Post insert failed, showing local copy:", error);
         const newPost = {
           id: `local-post-${Date.now()}`,
           user_id: user.id,
@@ -567,9 +577,9 @@ export default function SocialPage() {
           created_at: new Date().toISOString(),
           profiles: {
             id: user.id,
-            full_name: userProfile?.full_name || "Alex Rivers",
-            username: userProfile?.username || "alex_rivers",
-            avatar_url: userProfile?.avatar_url || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+            full_name: userProfile?.full_name || user.full_name || "",
+            username: userProfile?.username || "",
+            avatar_url: userProfile?.avatar_url || "",
           }
         };
         setPosts(prev => [newPost, ...prev]);
@@ -588,7 +598,7 @@ export default function SocialPage() {
 
     const mediaType = getMediaType(file);
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       const objectUrl = URL.createObjectURL(file);
       const newStory = {
         id: `story-${Date.now()}`,
@@ -638,7 +648,7 @@ export default function SocialPage() {
       toast.success("Moment shared!");
       fetchData();
     } catch (error: unknown) {
-      console.warn("Story fallback to local display:", error);
+      console.warn("Story upload failed, showing local copy:", error);
       const objectUrl = URL.createObjectURL(file);
       const newStory = {
         id: `story-${Date.now()}`,
@@ -649,8 +659,8 @@ export default function SocialPage() {
         created_at: new Date().toISOString(),
         profiles: {
           id: user.id,
-          full_name: userProfile?.full_name || "Alex Rivers",
-          avatar_url: userProfile?.avatar_url || "https://images.unsplash.com/photo-1534528741775-53994a69daeb?w=400&auto=format&fit=crop&q=80",
+          full_name: userProfile?.full_name || user.full_name || "",
+          avatar_url: userProfile?.avatar_url || "",
         }
       };
       setStories(prev => [{ user: newStory.profiles, items: [newStory] }, ...prev]);
@@ -983,7 +993,7 @@ export default function SocialPage() {
                       )}
                       <Button 
                         variant="destructive" 
-                        size="icon" 
+                        size="icon" aria-label="Close" 
                         className="absolute top-2 right-2 rounded-full h-8 w-8"
                         onClick={() => {
                           setNewPostImage("");

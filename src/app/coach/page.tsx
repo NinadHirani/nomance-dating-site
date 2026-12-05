@@ -3,7 +3,8 @@
 import type { ProfileRow } from "@/types/models";
 import { useState, useEffect, useRef } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
-import { getActiveUser, DEMO_USER, type CurrentUser } from "@/lib/auth-helper";
+import { isDemoContext } from "@/lib/demo-mode";
+import { getActiveUser, DEMO_USER, minimalProfileFrom, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
 import { Textarea } from "@/components/ui/textarea";
@@ -54,17 +55,17 @@ export default function CoachPage() {
 
   useEffect(() => {
     const fetchProfile = async () => {
+      let activeUser: CurrentUser | null = null;
+      const defaultBio = (DEMO_USER as CurrentUser & { bio?: string }).bio || "Curious designer, avid hiker, and weekend espresso explorer. Looking for genuine connection.";
       try {
-        const activeUser = await getActiveUser();
+        activeUser = await getActiveUser();
         if (!activeUser) {
           router.push("/auth");
           return;
         }
         setUser(activeUser);
 
-        const defaultBio = (DEMO_USER as CurrentUser & { bio?: string }).bio || "Curious designer, avid hiker, and weekend espresso explorer. Looking for genuine connection.";
-
-        if (!isSupabaseConfigured() || activeUser.id.startsWith("0000")) {
+        if (isDemoContext(activeUser)) {
           setProfile(DEMO_USER);
           setCurrentBio(defaultBio);
           setLoading(false);
@@ -78,16 +79,23 @@ export default function CoachPage() {
           .single();
 
         if (error || !profileData) {
-          setProfile(DEMO_USER);
-          setCurrentBio(defaultBio);
+          // Real user whose profile row is missing or unreadable: render from
+          // the auth identity, never from demo data.
+          setProfile(minimalProfileFrom(activeUser));
+          setCurrentBio("");
         } else {
           setProfile(profileData);
-          setCurrentBio(profileData.bio || defaultBio);
+          setCurrentBio(profileData.bio || "");
         }
       } catch (error: unknown) {
-        console.warn("Coach fetch fallback to demo:", error);
-        setProfile(DEMO_USER);
-        setCurrentBio("Curious designer and coffee lover.");
+        console.warn("Coach fetch error:", error);
+        if (activeUser && !isDemoContext(activeUser)) {
+          setProfile(minimalProfileFrom(activeUser));
+          setCurrentBio("");
+        } else {
+          setProfile(DEMO_USER);
+          setCurrentBio(defaultBio);
+        }
       } finally {
         setLoading(false);
       }
@@ -150,7 +158,7 @@ export default function CoachPage() {
   const applyImprovement = async () => {
     if (!improvedBio || !user) return;
 
-    if (!isSupabaseConfigured() || user.id.startsWith("0000")) {
+    if (isDemoContext(user)) {
       setCurrentBio(improvedBio);
       setProfile((prev) => (prev ? { ...prev, bio: improvedBio } : prev));
       if (typeof window !== "undefined") {

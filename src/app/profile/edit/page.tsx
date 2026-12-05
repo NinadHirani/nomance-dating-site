@@ -3,7 +3,8 @@
 import type { ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
-import { getActiveUser, DEMO_USER, type CurrentUser } from "@/lib/auth-helper";
+import { isDemoContext } from "@/lib/demo-mode";
+import { getActiveUser, DEMO_USER, minimalProfileFrom, type CurrentUser } from "@/lib/auth-helper";
 import { Navbar } from "@/components/navbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -111,8 +112,11 @@ export default function EditProfilePage() {
         }
       }
 
-      // Fallback to cached or demo profile
-      const base: Partial<ProfileRow> = cachedProfile || DEMO_USER;
+      // Fallback: cached local edits, then (demo mode only) demo data; real
+      // users get their auth identity with blank fields, never invented
+      // values like a preset bio or seeded "values".
+      const base: Partial<ProfileRow> = cachedProfile
+        || (isDemoContext(activeUser) ? DEMO_USER : minimalProfileFrom(activeUser));
       setProfile({
         full_name: base.full_name || "",
         username: base.username || "",
@@ -120,7 +124,7 @@ export default function EditProfilePage() {
         intent: base.intent || "life_partner",
         gender: base.gender || "other",
         birth_date: base.birth_date || "",
-        values: base.values || ["Kindness", "Creativity"],
+        values: base.values || [],
         avatar_url: base.avatar_url || "",
         photos: base.photos || [],
         location_lat: base.location_lat || null,
@@ -230,7 +234,7 @@ export default function EditProfilePage() {
           <div className="flex items-center gap-4 mb-12">
             <Button
               variant="ghost"
-              size="icon"
+              size="icon" aria-label="Back to profile"
               className="rounded-full"
               onClick={() => router.push("/profile")}
             >

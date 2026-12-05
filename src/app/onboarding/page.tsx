@@ -2,6 +2,7 @@
 
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -35,7 +36,16 @@ export default function OnboardingPage() {
   const [step, setStep] = useState(0);
   const [loading, setLoading] = useState(false);
   const [user, setUser] = useState<CurrentUser | null>(null);
+  const [profileError, setProfileError] = useState<string | null>(null);
   const router = useRouter();
+
+  // Surface an OAuth profile-setup failure the callback redirected here with,
+  // so a user whose profile row failed to create sees why and can recover.
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const err = params.get("profile_error");
+    if (err) setProfileError(err);
+  }, []);
 
   // Form State
   const [formData, setFormData] = useState({
@@ -109,7 +119,7 @@ export default function OnboardingPage() {
     }
 
     try {
-      if (isSupabaseConfigured() && !user.id.startsWith("0000")) {
+      if (!isDemoContext(user)) {
         const { error } = await supabase
           .from("profiles")
           .upsert(profileData);
@@ -133,6 +143,11 @@ export default function OnboardingPage() {
   return (
     <div className="h-screen overflow-y-auto bg-background flex flex-col items-center justify-center py-12 px-4">
       <div className="w-full max-w-2xl">
+        {profileError && (
+          <div role="alert" className="mb-6 rounded-lg border border-destructive/40 bg-destructive/10 text-destructive px-4 py-3 text-sm">
+            {profileError}
+          </div>
+        )}
         {/* Progress Bar */}
         <div className="flex justify-between mb-8 px-2">
           {STEPS.map((s, i) => (

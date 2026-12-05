@@ -1,6 +1,10 @@
 import { createServerClient } from '@supabase/ssr'
 import { NextResponse, type NextRequest } from 'next/server'
 
+// Phase 6 / D9: verification-timeout budget. Exported so tests can exercise
+// the unknown-outcome path without waiting 3 real seconds.
+export const AUTH_TIMEOUT_MS = 3000
+
 export async function middleware(request: NextRequest) {
     let supabaseResponse = NextResponse.next({ request })
 
@@ -53,26 +57,70 @@ export async function middleware(request: NextRequest) {
             }
         )
 
-        // Protect with 3 second timeout so network issues never block page rendering
+        // Session verification with a timeout so a slow edge never hangs page
+        // rendering. OUTCOME TAXONOMY (Phase 6 / D9 fix - no fail-open):
+        //   verified        -> getUser() returned a user: render normally
+        //                      (signed-in users are bounced off /auth).
+        //   unauthenticated -> no sb-* cookie, or getUser() RESOLVED with an
+        //                      error or no user (malformed, expired, revoked
+        //                      session): redirect to /auth. Fail-closed.
+        //   unknown         -> verification TIMED OUT or the check THREW:
+        //                      also fail-closed (redirect to /auth with an
+        //                      explicit verification error). The previous
+        //                      behavior ("error -> allowing page render") was
+        //                      the D9 fail-open: a broken session cookie or a
+        //                      Supabase outage silently rendered protected
+        //                      pages on the strength of client-side re-checks
+        //                      that happen only after render.
+        // Guest mode and placeholder/no Supabase config pass through by
+        // design BEFORE this point; that pass-through is unchanged.
         const getUserPromise = supabase.auth.getUser()
         const timeoutPromise = new Promise<{ data: { user: null }; error: Error }>((resolve) =>
-            setTimeout(() => resolve({ data: { user: null }, error: new Error('Timeout') }), 3000)
+            setTimeout(
+                () => resolve({ data: { user: null }, error: new Error('Session verification timed out') }),
+                AUTH_TIMEOUT_MS
+            )
         )
-        const { data: { user } } = await Promise.race([getUserPromise, timeoutPromise])
+        const outcome = await Promise.race([
+            getUserPromise.then((r) => ({ kind: 'resolved' as const, result: r })),
+            timeoutPromise.then((r) => ({ kind: 'timeout' as const, result: r })),
+        ])
 
-        if (!user && !isAuthPage && !isPublicAsset) {
-            const url = request.nextUrl.clone()
-            url.pathname = '/auth'
-            return NextResponse.redirect(url)
+        const user = outcome.kind === 'resolved' ? outcome.result.data.user : null
+
+        if (!user) {
+            if (!isAuthPage && !isPublicAsset) {
+                const url = request.nextUrl.clone()
+                url.pathname = '/auth'
+                // Distinguish "no session" from "session could not be
+                // verified" so the sign-in page can show an honest message.
+                url.searchParams.set(
+                    'error',
+                    outcome.kind === 'timeout'
+                        ? 'Session could not be verified in time. Please sign in again.'
+                        : 'Session is invalid or expired. Please sign in again.'
+                )
+                return NextResponse.redirect(url)
+            }
+            return supabaseResponse
         }
 
-        if (user && isAuthPage) {
+        if (isAuthPage) {
             const url = request.nextUrl.clone()
             url.pathname = '/social'
             return NextResponse.redirect(url)
         }
     } catch (error) {
-        console.warn("Supabase auth middleware error (allowing page render):", error)
+        // Unknown outcome (thrown while constructing the client or checking
+        // the session): fail CLOSED, never render a protected page on an
+        // unverified session.
+        console.warn('Supabase auth middleware could not verify the session; redirecting to sign-in:', error)
+        if (!isAuthPage && !isPublicAsset) {
+            const url = request.nextUrl.clone()
+            url.pathname = '/auth'
+            url.searchParams.set('error', 'Session could not be verified. Please sign in again.')
+            return NextResponse.redirect(url)
+        }
         return supabaseResponse
     }
 
