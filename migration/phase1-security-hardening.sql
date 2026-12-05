@@ -124,6 +124,9 @@ END $$;
 -- predicate). Any mismatch ABORTS the run for owner review instead of
 -- overwriting a legitimate policy that merely shares a name. RLS state is
 -- verified too: with RLS disabled the policies below would mean nothing.
+-- Live-schema note (5 Dec 2026): notifications and quality_score_log do
+-- NOT exist on the live database. All checks below now use to_regclass
+-- so an absent table is reported and skipped instead of aborting.
 -- ============================================================
 DO $$
 DECLARE
@@ -134,12 +137,15 @@ BEGIN
   IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'storage.objects'::regclass) IS NOT TRUE THEN
     RAISE EXCEPTION 'preflight: RLS is not enabled on storage.objects; the policies below would not apply. Review before running.';
   END IF;
-  IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.notifications'::regclass) IS NOT TRUE THEN
+  IF to_regclass('public.notifications') IS NULL THEN
+    RAISE NOTICE 'preflight: public.notifications does not exist on this database; notifications policy sections will be SKIPPED (live-schema audit 5 Dec 2026: table absent).';
+  ELSIF (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.notifications')) IS NOT TRUE THEN
     RAISE EXCEPTION 'preflight: RLS is not enabled on public.notifications; the policies below would not apply. Review before running.';
   END IF;
-  IF to_regclass('public.quality_score_log') IS NOT NULL
-     AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.quality_score_log'::regclass) IS NOT TRUE THEN
-    RAISE EXCEPTION 'preflight: RLS is not enabled on public.quality_score_log; the policies below would not apply. Review before running.';
+  IF to_regclass('public.quality_score_log') IS NOT NULL THEN
+    IF (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.quality_score_log')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'preflight: RLS is not enabled on public.quality_score_log; the policies below would not apply. Review before running.';
+    END IF;
   END IF;
 
   -- The four legacy "Anyone can upload X" names are safe to drop ONLY in
@@ -311,13 +317,28 @@ END $$;
 --    service-role API routes; no client insert exists in the codebase
 --    (verified by search across src/).
 -- ============================================================
-DROP POLICY IF EXISTS "System can insert notifications" ON public.notifications;
-CREATE POLICY "Service role can insert notifications"
-  ON public.notifications FOR INSERT TO service_role WITH CHECK (true);
+-- Live-schema audit (5 Dec 2026): notifications and quality_score_log do
+-- NOT exist on the live database. Guarded below: absent tables are skipped
+-- with a NOTICE instead of aborting the run; present tables get the same
+-- service-role-only policy swap as before.
+DO $$
+BEGIN
+  IF to_regclass('public.notifications') IS NULL THEN
+    RAISE NOTICE 'skipped: public.notifications does not exist; no notifications policy created (live-schema audit 5 Dec 2026: table absent).';
+  ELSE
+    DROP POLICY IF EXISTS "System can insert notifications" ON public.notifications;
+    CREATE POLICY "Service role can insert notifications"
+      ON public.notifications FOR INSERT TO service_role WITH CHECK (true);
+  END IF;
 
-DROP POLICY IF EXISTS "System can insert score log" ON public.quality_score_log;
-CREATE POLICY "Service role can insert score log"
-  ON public.quality_score_log FOR INSERT TO service_role WITH CHECK (true);
+  IF to_regclass('public.quality_score_log') IS NULL THEN
+    RAISE NOTICE 'skipped: public.quality_score_log does not exist; no score-log policy created (live-schema audit 5 Dec 2026: table absent).';
+  ELSE
+    DROP POLICY IF EXISTS "System can insert score log" ON public.quality_score_log;
+    CREATE POLICY "Service role can insert score log"
+      ON public.quality_score_log FOR INSERT TO service_role WITH CHECK (true);
+  END IF;
+END $$;
 
 -- ============================================================
 -- 3. MESSAGE CONTENT LIMITS (mirror of the client-side 4000 cap).
