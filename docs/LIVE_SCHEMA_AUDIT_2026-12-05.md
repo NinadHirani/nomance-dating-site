@@ -73,3 +73,10 @@ Sources: the owner's ChatGPT audit of live Supabase project `ngftjzquzmsfjjbwnut
 - unit: 12 files / 96 tests passed (89 prior + 7 new notifications-route tests)
 - `next build`: success
 - Playwright E2E: still not runnable locally (headless browser system libraries missing, no root); CI runs both suites on this branch and is the E2E gate.
+
+## Round 3 (5 Dec 2026, rerun-safety review of phase1)
+
+- Finding: the guarded notifications/quality_score_log policy swap dropped the legacy "System can insert ..." names and CREATEd "Service role can insert ..." unconditionally. On a rerun after a prior/partial application, the CREATE would fail with a duplicate policy name.
+- Fix: a new preflight 3c aborts when an existing target-named policy does not match the exact intended shape (INSERT, service_role only, WITH CHECK (true)); a matching target policy is PRESERVED (no drop/recreate churn) and the CREATE runs only when the name is absent. The legacy name is still dropped whenever present (that one is the client-writable policy). Absent tables still skip cleanly via to_regclass, no RLS is weakened, and the file remains rerunnable end to end.
+- New static test tests/migration-guards.test.ts pins the invariants: both target policies are created only under an absent-name guard, preflight 3c exists and checks the exact shape, the to_regclass absent-table skips are intact, and phase8's search_path pins remain commented out (owner-reviewed only).
+- Round-3 test results (local): lint 0 errors (84 pre-existing warnings), tsc clean, unit 13 files / 102 tests (96 prior + 6 new static assertions), next build success. Playwright E2E remains CI-gated (the sandbox lacks the browser libraries); CI runs both suites on this branch.
