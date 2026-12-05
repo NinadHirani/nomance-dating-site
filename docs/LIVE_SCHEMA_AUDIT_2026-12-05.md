@@ -43,7 +43,7 @@ Sources: the owner's ChatGPT audit of live Supabase project `ngftjzquzmsfjjbwnut
 - The deployed page loads its logo from `slelguoygbfzlpylpxfs.supabase.co`, hardcoded in src/app/auth/page.tsx, src/components/header.tsx, src/components/footer.tsx and src/components/loading-screen.tsx. That is a DIFFERENT Supabase project ref from the audited `ngftjzquzmsfjjbwnuts`. It is only a logo asset URL today, but it is a hardcoded cross-project dependency worth replacing with a bundled asset later.
 - Which project the deployed Vercel env actually points at cannot be read from outside (env values are injected at build time); the owner should confirm `NEXT_PUBLIC_SUPABASE_URL` matches `ngftjzquzmsfjjbwnuts` in the Vercel dashboard.
 - nomance.me is expired per the owner; Vercel URLs only. No domain or production env changes were made.
-- Leaked-password protection and the RLS performance rewrite are dashboard/owner steps (see phase8 section 4).
+- Leaked-password protection and the RLS performance rewrite are dashboard/owner steps (see phase8 section 5).
 
 ## What was NOT done (by rule)
 
@@ -80,3 +80,21 @@ Sources: the owner's ChatGPT audit of live Supabase project `ngftjzquzmsfjjbwnut
 - Fix: a new preflight 3c aborts when an existing target-named policy does not match the exact intended shape (INSERT, service_role only, WITH CHECK (true)); a matching target policy is PRESERVED (no drop/recreate churn) and the CREATE runs only when the name is absent. The legacy name is still dropped whenever present (that one is the client-writable policy). Absent tables still skip cleanly via to_regclass, no RLS is weakened, and the file remains rerunnable end to end.
 - New static test tests/migration-guards.test.ts pins the invariants: both target policies are created only under an absent-name guard, preflight 3c exists and checks the exact shape, the to_regclass absent-table skips are intact, and phase8's search_path pins remain commented out (owner-reviewed only).
 - Round-3 test results (local): lint 0 errors (84 pre-existing warnings), tsc clean, unit 13 files / 102 tests (96 prior + 6 new static assertions), next build success. Playwright E2E remains CI-gated (the sandbox lacks the browser libraries); CI runs both suites on this branch.
+
+## Round 4 (5 Dec 2026, direct live function inspection + env metadata)
+
+1. Live functions verified directly (read-only, owner-side inspection ~11:25 IST):
+   - `public.handle_new_user()`: SECURITY DEFINER; body inserts only INTO public.profiles (schema-qualified); proconfig search_path=public; EXECUTE granted to PUBLIC, anon, authenticated, service_role. The auth.users AFTER INSERT trigger `on_auth_user_created` exists and executes it.
+   - `public.increment_likes_count(uuid)`: SECURITY INVOKER; body only UPDATE public.posts (schema-qualified); proconfig null; same ACLs.
+   - Conclusion: both live bodies are fully schema-qualified, so an empty search_path is body-safe for both. The v2 concern (an unqualified `UPDATE posts` variant possibly live) is resolved: the live body is the qualified one.
+
+2. phase8 v3 (this round):
+   - New preflight 3a (read-only, ABORTS before any change): verifies the EXACT signatures (handle_new_user() with zero args; increment_likes_count(uuid)), the SECURITY attributes (DEFINER / INVOKER), that the bodies still target public.profiles / public.posts (schema-qualified, unqualified inserts rejected), and that the auth trigger on_auth_user_created exists. If the live definitions drift from the audited state, the file aborts with an actionable message and changes nothing.
+   - The search_path pins are now APPLIED by the file (`ALTER FUNCTION ... SET search_path = ''` for both), only after preflight 3a passes. REVOKEs unchanged: client EXECUTE off handle_new_user (trigger keeps working: EXECUTE is checked at trigger creation); anon/public EXECUTE off increment_likes_count, authenticated kept (the app calls that RPC signed-in).
+   - Static tests updated: tests/migration-guards.test.ts now has 7 cases, including preflight-3a assertions (exact-signature checks, body-qualification checks, trigger check) and "pins appear only AFTER the guarded preflight".
+
+3. Vercel env metadata (owner-provided; values NOT inspected and NOT changed):
+   - Project lpba (orchids-nomance-platform-design-lpb..., the public production root): NEXT_PUBLIC_SUPABASE_URL + anon key + service-role configured for production AND preview.
+   - Project zo6g: only the anon key in production+preview scope; the URL and service role exist in development scope only.
+   - Behavioral confirmation: the zo6g preview returns 503 from /api/notifications (its env lacks a Supabase URL in that scope), while the lpba preview returns the expected 401 unauthenticated. Both project roots return HTTP 200; /api/quality-score GET 200.
+   - Conclusion: lpba is the only production/preview candidate. The exact Supabase URL the env points at remains unverified because the values are sensitive and were not read; no env values were changed.

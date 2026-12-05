@@ -1,46 +1,101 @@
 -- ============================================================
--- NOMANCE PHASE 8: LIVE-SCHEMA HARDENING (v2, 5 Dec 2026)
+-- NOMANCE PHASE 8: LIVE-SCHEMA HARDENING (v3, 5 Dec 2026)
 -- OWNER STEP: run in the Supabase SQL editor after review. Nothing here
 -- is executed by the agent. Idempotent: safe to re-run. Never deletes
 -- or merges user data.
 --
--- Source: live-schema audit of project ngftjzquzmsfjjbwnuts reported by
--- the owner's ChatGPT review on 5 Dec 2026:
---   * public.handle_new_user() is SECURITY DEFINER and EXECUTE is still
---     granted to anon and authenticated. The auth trigger does not need
---     client grants; exposing a definer function to anon is attack
---     surface. Section 1 revokes the grants.
---   * public.increment_likes_count(uuid) has a mutable search_path.
---     A definer function with a caller-controlled search_path can be
---     redirected at malicious objects. Sections 3: the search_path pin
---     is a REVIEWED step, NOT applied by this file.
+-- v3 change (5 Dec 2026, after the owner's DIRECT live inspection of
+-- both functions): the search_path pins are now APPLIED by this file,
+-- behind an exact signature + definition preflight:
+--   * public.handle_new_user(): SECURITY DEFINER, body inserts only
+--     INTO public.profiles (schema-qualified), proconfig
+--     search_path=public, EXECUTE granted to PUBLIC/anon/authenticated/
+--     service_role. Trigger auth.users AFTER INSERT on_auth_user_created
+--     exists and executes it.
+--   * public.increment_likes_count(uuid): SECURITY INVOKER, body only
+--     UPDATE public.posts (schema-qualified), proconfig null, same ACLs.
+-- Both bodies are fully schema-qualified, so search_path='' is
+-- body-safe. The preflight below ABORTS before any ALTER if the live
+-- definitions no longer match what was audited (different SECURITY
+-- attribute, unqualified body, or missing signup trigger).
 --
--- v2 change (5 Dec 2026, ChatGPT round-2 review): the actual function
--- BODIES live on the live database and could NOT be inspected from here
--- (no Supabase access, no migration history). The repo's own SQL even
--- disagrees with itself:
---   * migration/database-setup.sql defines increment_likes_count with a
---     schema-qualified UPDATE (public.posts) and handle_new_user with a
---     qualified INSERT (public.profiles).
---   * migration/complete-schema-update.sql defines the same
---     increment_likes_count with an UNQUALIFIED UPDATE (posts).
--- ALTER FUNCTION ... SET search_path = '' is only safe when every table
--- reference in the ACTUAL body is schema-qualified; applied to an
--- unqualified body it breaks the function outright (the `posts` variant
--- would fail with `relation "posts" does not exist` on the next like).
--- So v2 applies only the provably safe grants changes (sections 1-2)
--- and hands the search_path pins to the owner with a read-only review
--- procedure (section 3). The repo definitions were aligned in the same
--- PR (qualified names + pinned search_path) so fresh setups are born
--- safe; the live bodies still need the owner's one-query check.
---
--- Why the REVOKE is safe for the signup trigger: PostgreSQL checks
--- EXECUTE on a trigger function when the trigger is CREATED, not on
--- every firing, so the auth.users trigger keeps working after the
--- client grants are revoked (this matches Supabase's own hardening
--- guidance). The app calls increment_likes_count as the signed-in user
+-- Still true from v2: the REVOKE on handle_new_user does not break the
+-- signup trigger (PostgreSQL checks EXECUTE on a trigger function when
+-- the trigger is CREATED, not on every firing). The app calls
+-- increment_likes_count as the signed-in user
 -- (src/app/social/page.tsx), so its authenticated grant is kept.
 -- ============================================================
+
+-- ------------------------------------------------------------
+-- 3a. PREFLIGHT (v3): exact signatures, audited definitions, trigger.
+--     Read-only checks; ABORTS the run before any REVOKE/ALTER if the
+--     live database no longer matches the audited state.
+-- ------------------------------------------------------------
+DO $$
+DECLARE
+  v_hnu record;
+  v_ilc record;
+  v_trigger boolean;
+  v_problem text := '';
+BEGIN
+  SELECT p.prosecdef, proconfig, lower(pg_get_functiondef(p.oid)) AS body
+    INTO v_hnu
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.proname = 'handle_new_user'
+    AND pg_get_function_arguments(p.oid) = '';
+
+  IF v_hnu IS NULL THEN
+    v_problem := v_problem || 'handle_new_user() not found with the exact signature public.handle_new_user(); ';
+  ELSE
+    IF v_hnu.prosecdef IS NOT TRUE THEN
+      v_problem := v_problem || 'handle_new_user() is no longer SECURITY DEFINER; ';
+    END IF;
+    IF position('insert into public.profiles' in v_hnu.body) = 0 THEN
+      v_problem := v_problem || 'handle_new_user() body no longer inserts into public.profiles (schema-qualified); ';
+    END IF;
+    IF position('into profiles' in v_hnu.body) <> 0
+       AND position('into public.profiles' in v_hnu.body) = 0 THEN
+      v_problem := v_problem || 'handle_new_user() body contains an unqualified profiles insert; ';
+    END IF;
+  END IF;
+
+  SELECT p.prosecdef, proconfig, lower(pg_get_functiondef(p.oid)) AS body
+    INTO v_ilc
+  FROM pg_proc p
+  JOIN pg_namespace n ON n.oid = p.pronamespace
+  WHERE n.nspname = 'public' AND p.proname = 'increment_likes_count'
+    AND pg_get_function_arguments(p.oid) = 'uuid';
+
+  IF v_ilc IS NULL THEN
+    v_problem := v_problem || 'increment_likes_count(uuid) not found with the exact argument signature; ';
+  ELSE
+    IF v_ilc.prosecdef IS NOT FALSE THEN
+      v_problem := v_problem || 'increment_likes_count(uuid) is no longer SECURITY INVOKER; ';
+    END IF;
+    IF position('update public.posts' in v_ilc.body) = 0 THEN
+      v_problem := v_problem || 'increment_likes_count(uuid) body no longer updates public.posts (schema-qualified); ';
+    END IF;
+  END IF;
+
+  SELECT EXISTS (
+    SELECT 1 FROM pg_trigger
+    WHERE tgname = 'on_auth_user_created'
+      AND tgrelid = 'auth.users'::regclass
+      AND NOT tgisinternal
+  ) INTO v_trigger;
+
+  IF NOT v_trigger THEN
+    v_problem := v_problem || 'auth trigger on_auth_user_created on auth.users not found; ';
+  END IF;
+
+  IF v_problem <> '' THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'phase8 preflight failed: the live functions no longer match the audited definitions.',
+      DETAIL = v_problem,
+      HINT = 'Compare the live definitions with the audit (docs/LIVE_SCHEMA_AUDIT_2026-12-05.md) and reconcile with the owner before applying search_path pins. Nothing was changed.';
+  END IF;
+END $$;
 
 -- ------------------------------------------------------------
 -- 1. SAFE: revoke client EXECUTE on handle_new_user. Rerunnable.
@@ -70,42 +125,37 @@ BEGIN
 END $$;
 
 -- ------------------------------------------------------------
--- 3. OWNER-REVIEWED: pin search_path on both functions. NOT applied
---    by this file. Apply only after the body review below.
+-- 3b. SEARCH_PATH PINS (v3: applied, guarded by preflight 3a).
+--     Both live bodies were verified schema-qualified on 5 Dec 2026
+--     (handle_new_user: only INSERT INTO public.profiles;
+--     increment_likes_count: only UPDATE public.posts), so an empty
+--     search_path is body-safe. Rerunnable.
 --
---    Read-only review query (run in the SQL editor):
+--     Manual review query, kept for reference:
 --
---      SELECT p.proname, pg_get_function_arguments(p.oid) AS args,
---             p.prosecdef AS security_definer, p.proconfig AS settings,
---             pg_get_functiondef(p.oid) AS body
---      FROM pg_proc p
---      JOIN pg_namespace n ON n.oid = p.pronamespace
---      WHERE n.nspname = 'public'
---        AND p.proname IN ('handle_new_user', 'increment_likes_count');
---
---    Confirm EVERY table reference in body is schema-qualified
---    (public.posts, public.profiles, ...). If yes, run:
---
---      ALTER FUNCTION public.handle_new_user() SET search_path = '';
---      ALTER FUNCTION public.increment_likes_count(uuid) SET search_path = '';
---
---    If NO (e.g. the live body matches the unqualified complete-schema-
---    update.sql variant with `UPDATE posts`), do NOT pin the path as is:
---    fix the body first with a single CREATE OR REPLACE FUNCTION that
---    schema-qualifies the references AND sets search_path in the same
---    statement, then re-verify. One statement avoids a broken window.
+--       SELECT p.proname, pg_get_function_arguments(p.oid) AS args,
+--              p.prosecdef AS security_definer, p.proconfig AS settings,
+--              pg_get_functiondef(p.oid) AS body
+--       FROM pg_proc p
+--       JOIN pg_namespace n ON n.oid = p.pronamespace
+--       WHERE n.nspname = 'public'
+--         AND p.proname IN ('handle_new_user', 'increment_likes_count');
 -- ------------------------------------------------------------
--- ALTER FUNCTION public.handle_new_user() SET search_path = '';
--- ALTER FUNCTION public.increment_likes_count(uuid) SET search_path = '';
+ALTER FUNCTION public.handle_new_user() SET search_path = '';
+ALTER FUNCTION public.increment_likes_count(uuid) SET search_path = '';
 
 -- ------------------------------------------------------------
--- 4. Verification (read-only). Expected: anon/authenticated grant on
---    handle_new_user = false; proconfig shows search_path=- only for
---    functions the owner pinned in section 3.
+-- 4. Verification (read-only). Expected after v3:
+--    handle_new_user: anon/authenticated EXECUTE = false; proconfig
+--      shows search_path=- (empty).
+--    increment_likes_count: anon EXECUTE = false, authenticated = true;
+--      proconfig shows search_path=- (empty).
 -- ------------------------------------------------------------
 SELECT 'function grant check' AS check, jsonb_build_object(
   'handle_new_user_anon', has_function_privilege('anon', 'public.handle_new_user()', 'EXECUTE'),
-  'handle_new_user_authenticated', has_function_privilege('authenticated', 'public.handle_new_user()', 'EXECUTE')
+  'handle_new_user_authenticated', has_function_privilege('authenticated', 'public.handle_new_user()', 'EXECUTE'),
+  'increment_likes_count_anon', has_function_privilege('anon', 'public.increment_likes_count(uuid)', 'EXECUTE'),
+  'increment_likes_count_authenticated', has_function_privilege('authenticated', 'public.increment_likes_count(uuid)', 'EXECUTE')
 ) AS result;
 
 SELECT p.proname AS function_name,
