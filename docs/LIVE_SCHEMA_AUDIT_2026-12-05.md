@@ -50,3 +50,26 @@ Sources: the owner's ChatGPT audit of live Supabase project `ngftjzquzmsfjjbwnut
 - No SQL was run or applied anywhere, production included.
 - No production env values touched; no secrets read or printed.
 - All testing ran locally against the mock E2E config; nothing here claims live auth or the live database works.
+
+## Round 2 (5 Dec 2026, ChatGPT review of PR head 12ffa5e)
+
+1. PATCH /api/notifications still queried the missing table without a 42P01 guard
+   - mark_all and notification_ids both returned a raw 500 on the audited live schema.
+   - Fix: both error paths now report the same clear 503 as POST ("Notifications storage is not provisioned on this project yet"); nothing is claimed read when the table does not exist.
+   - Tests: new tests/notifications-route.test.ts pins all of it: GET empty-list degradation, GET success path, POST 503 on 42P01, POST 500 for unrelated errors, PATCH mark_all 503, PATCH notification_ids 503, PATCH success when the table exists.
+
+2. phase8: the search_path pin was too confident
+   - The live function bodies cannot be inspected from here (no Supabase access, no migration history), and the repo's own SQL disagreed: complete-schema-update.sql defined increment_likes_count with an UNQUALIFIED `UPDATE posts`, database-setup.sql with a qualified `UPDATE public.posts`. Applying ALTER FUNCTION ... SET search_path = '' to an unqualified body breaks the function outright (the `posts` variant would fail with `relation "posts" does not exist` on the next like).
+   - phase8 is now v2: it applies only the provably safe grants changes (REVOKE client EXECUTE on handle_new_user; REVOKE anon/public EXECUTE on increment_likes_count, keeping authenticated because the app calls that RPC as the signed-in user in src/app/social/page.tsx), and hands both search_path pins to the owner with a read-only pg_get_functiondef review procedure (section 3). The REVOKE is safe for the signup trigger: PostgreSQL checks EXECUTE on a trigger function when the trigger is CREATED, not on every firing.
+   - Repo definitions aligned in the same PR: complete-schema-update.sql's increment_likes_count is now public.-qualified with SET search_path = ''; database-setup.sql pins search_path = '' on both functions. Fresh setups are born safe; the live bodies still need the owner's one-query check before pinning.
+
+3. phase1 recheck: no unguarded notifications/quality_score_log references remain
+   - Every remaining reference is either a pg_policies catalog query (safe on absent tables) or inside the to_regclass-guarded sections.
+
+## Round-2 test results (local)
+
+- lint: 0 errors (84 pre-existing warnings)
+- `tsc --noEmit`: clean
+- unit: 12 files / 96 tests passed (89 prior + 7 new notifications-route tests)
+- `next build`: success
+- Playwright E2E: still not runnable locally (headless browser system libraries missing, no root); CI runs both suites on this branch and is the E2E gate.

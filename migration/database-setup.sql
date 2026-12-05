@@ -305,7 +305,7 @@ BEGIN
   SET likes_count = COALESCE(likes_count, 0) + 1
   WHERE id = post_id;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
 
 -- Trigger to automatically create profile when user is created
 CREATE OR REPLACE FUNCTION public.handle_new_user()
@@ -316,7 +316,7 @@ BEGIN
   ON CONFLICT (id) DO NOTHING;
   RETURN new;
 END;
-$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = public;
+$$ LANGUAGE plpgsql SECURITY DEFINER SET search_path = '';
 
 -- Create trigger
 DROP TRIGGER IF EXISTS on_auth_user_created ON auth.users;
