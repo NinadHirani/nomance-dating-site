@@ -77,3 +77,21 @@ export function eventMatchesTab(eventType: string, tab: EventTab): boolean {
   if (tab === "rooms") return eventType === "interest_room";
   return eventType !== "speed_dating" && eventType !== "interest_room";
 }
+
+// The live project's events table carries the ownership column as host_id
+// (migration/complete-realtime-setup.sql), while fresh installs and the
+// owner-gated phase3 alignment use created_by. Shared helpers so the
+// events page works against BOTH shapes instead of assuming one.
+export type EventsHostColumn = 'created_by' | 'host_id'
+
+// Postgres undefined-column (42703) and the PostgREST missing-column /
+// missing-relationship shapes (PGRST204, and "Could not find ..." messages)
+// cover what a select or insert against a column the schema does not have
+// returns.
+export function isUnknownColumnError(
+  error: { code?: string | null; message?: string | null } | null | undefined
+): boolean {
+  if (!error) return false
+  if (error.code === '42703' || error.code === 'PGRST204') return true
+  return !!error.message && error.message.toLowerCase().includes('could not find')
+}

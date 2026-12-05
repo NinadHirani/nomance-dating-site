@@ -5,6 +5,7 @@ import {
   roomJoinDecision,
   mapJoinEventError,
   isMissingRpcError,
+  isUnknownColumnError,
 } from "@/lib/events-rooms";
 import type { EventRow, RoomRow } from "@/types/models";
 
@@ -101,5 +102,19 @@ describe("eventMatchesTab (Phase 7 addendum: unknown event_type stays visible)",
     expect(eventMatchesTab("", "events")).toBe(true);
     expect(eventMatchesTab("online", "speed")).toBe(false);
     expect(eventMatchesTab("online", "rooms")).toBe(false);
+  });
+});
+
+describe("isUnknownColumnError (live-schema host column probe)", () => {
+  it("matches Postgres undefined-column and PostgREST missing-column shapes", () => {
+    expect(isUnknownColumnError({ code: "42703", message: "column events.created_by does not exist" })).toBe(true);
+    expect(isUnknownColumnError({ code: "PGRST204", message: "Could not find the 'created_by' column of 'events' in the schema cache" })).toBe(true);
+  });
+
+  it("does not match unrelated failures or empty errors", () => {
+    expect(isUnknownColumnError(null)).toBe(false);
+    expect(isUnknownColumnError({})).toBe(false);
+    expect(isUnknownColumnError({ code: "23505", message: "duplicate key" })).toBe(false);
+    expect(isUnknownColumnError({ code: "PGRST200", message: "Could not find a relationship between 'events' and 'profiles'" })).toBe(true);
   });
 });
