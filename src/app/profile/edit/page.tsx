@@ -102,9 +102,9 @@ export default function EditProfilePage() {
             intent: data.intent || "life_partner",
             gender: data.gender || "other",
             birth_date: data.birth_date || "",
-            values: data.values || [],
+            values: Array.isArray(data.values) ? data.values : [],
             avatar_url: data.avatar_url || "",
-            photos: data.photos || [],
+            photos: Array.isArray(data.photos) ? data.photos : [],
             location_lat: data.location_lat || null,
             location_lng: data.location_lng || null,
           });
@@ -124,9 +124,9 @@ export default function EditProfilePage() {
         intent: base.intent || "life_partner",
         gender: base.gender || "other",
         birth_date: base.birth_date || "",
-        values: base.values || [],
+        values: Array.isArray(base.values) ? base.values : [],
         avatar_url: base.avatar_url || "",
-        photos: base.photos || [],
+        photos: Array.isArray(base.photos) ? base.photos : [],
         location_lat: base.location_lat || null,
         location_lng: base.location_lng || null,
       });
@@ -350,6 +350,11 @@ export default function EditProfilePage() {
                         {intent.label}
                       </SelectItem>
                     ))}
+                    {profile.intent && !INTENTS.some((i) => i.value === profile.intent) && (
+                      <SelectItem key="stored-intent" value={profile.intent}>
+                        {String(profile.intent).replace(/_/g, " ")}
+                      </SelectItem>
+                    )}
                   </SelectContent>
                 </Select>
               </div>
