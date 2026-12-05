@@ -174,35 +174,42 @@ CREATE POLICY "System can insert score log"
   WITH CHECK (true);
 
 -- 8. Create RPC function: get_recommended_profiles
+--    Hardened per the phase8 standard: schema-qualified body, empty
+--    search_path pin, SECURITY INVOKER (caller RLS still applies). Ordered
+--    by updated_at because the live project's profiles table has no
+--    last_active column (fresh installs get one via the ALTERs above, but
+--    the RPC stays correct on both).
 -- ============================================================
-CREATE OR REPLACE FUNCTION get_recommended_profiles(p_user_id UUID, p_limit INTEGER DEFAULT 50)
-RETURNS SETOF profiles
+CREATE OR REPLACE FUNCTION public.get_recommended_profiles(p_user_id UUID, p_limit INTEGER DEFAULT 50)
+RETURNS SETOF public.profiles
 LANGUAGE plpgsql
+SECURITY INVOKER
+SET search_path = ''
 AS $$
 BEGIN
   RETURN QUERY
   SELECT p.*
-  FROM profiles p
+  FROM public.profiles p
   WHERE p.id != p_user_id
     -- Exclude already discovered profiles
     AND p.id NOT IN (
       SELECT dh.discovered_user_id
-      FROM discovery_history dh
+      FROM public.discovery_history dh
       WHERE dh.user_id = p_user_id
     )
     -- Exclude already matched profiles (both directions)
     AND p.id NOT IN (
-      SELECT m.user_2 FROM matches m WHERE m.user_1 = p_user_id
+      SELECT m.user_2 FROM public.matches m WHERE m.user_1 = p_user_id
       UNION
-      SELECT m.user_1 FROM matches m WHERE m.user_2 = p_user_id
+      SELECT m.user_1 FROM public.matches m WHERE m.user_2 = p_user_id
     )
     -- Exclude blocked users (both directions)
     AND p.id NOT IN (
-      SELECT ub.blocked_id FROM user_blocks ub WHERE ub.blocker_id = p_user_id
+      SELECT ub.blocked_id FROM public.user_blocks ub WHERE ub.blocker_id = p_user_id
       UNION
-      SELECT ub.blocker_id FROM user_blocks ub WHERE ub.blocked_id = p_user_id
+      SELECT ub.blocked_id FROM public.user_blocks ub WHERE ub.blocked_id = p_user_id
     )
-  ORDER BY p.quality_score DESC, p.last_active DESC NULLS LAST
+  ORDER BY p.quality_score DESC, p.updated_at DESC NULLS LAST
   LIMIT p_limit;
 END;
 $$;

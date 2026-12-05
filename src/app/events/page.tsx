@@ -24,6 +24,8 @@ import {
   mapJoinEventError,
   isMissingRpcError,
   eventMatchesTab,
+  isUnknownColumnError,
+  type EventsHostColumn,
 } from "@/lib/events-rooms";
 
 const SAMPLE_EVENTS = [
@@ -92,6 +94,24 @@ const EVENT_TYPE_STYLES = {
   online: { bg: "bg-orange-500/10", text: "text-orange-600", label: "Virtual Event" },
 };
 
+// The live project's events table carries the ownership column as host_id
+// (migration/complete-realtime-setup.sql), while fresh installs and the
+// owner-gated phase3 alignment use created_by. A cheap probe detects which
+// column the connected schema actually has (once per page load) so the
+// queries below work on both shapes instead of assuming one.
+let cachedEventsHostColumn: EventsHostColumn | null = null;
+
+async function detectEventsHostColumn(): Promise<EventsHostColumn> {
+  if (cachedEventsHostColumn) return cachedEventsHostColumn;
+  try {
+    const { error } = await supabase.from("events").select("created_by").limit(1);
+    cachedEventsHostColumn = isUnknownColumnError(error) ? "host_id" : "created_by";
+  } catch {
+    cachedEventsHostColumn = "created_by";
+  }
+  return cachedEventsHostColumn;
+}
+
 export default function EventsPage() {
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [loading, setLoading] = useState(true);
@@ -143,9 +163,10 @@ export default function EventsPage() {
         // select if the embedded join shape is unavailable.
         let eventsResult: EventRow[] | null = null;
         try {
+          const hostColumn = await detectEventsHostColumn();
           const { data, error } = await supabase
             .from('events')
-            .select('*, host:profiles!created_by(full_name, avatar_url)')
+            .select(`*, host:profiles!${hostColumn}(full_name, avatar_url)`)
             .order('event_date', { ascending: true });
           if (!error && data) {
             eventsResult = data as EventRow[];
@@ -516,17 +537,19 @@ export default function EventsPage() {
         return;
       }
 
+      const hostColumn = await detectEventsHostColumn();
+      const eventInsert: Record<string, unknown> = {
+        title: newEvent.title,
+        description: newEvent.description,
+        event_type: newEvent.event_type,
+        location: newEvent.location,
+        event_date: newEvent.event_date,
+        max_participants: newEvent.max_participants,
+      };
+      eventInsert[hostColumn] = user.id;
       const { data, error } = await supabase
         .from("events")
-        .insert({
-          title: newEvent.title,
-          description: newEvent.description,
-          event_type: newEvent.event_type,
-          location: newEvent.location,
-          event_date: newEvent.event_date,
-          max_participants: newEvent.max_participants,
-          created_by: user.id,
-        })
+        .insert(eventInsert)
         .select();
 
       if (error) throw error;

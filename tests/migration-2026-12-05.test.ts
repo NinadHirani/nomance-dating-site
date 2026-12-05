@@ -70,16 +70,53 @@ describe("rls-perf-rewrites.sql", () => {
     expect(rlsSql).toContain("RAISE EXCEPTION 'apply flag not set");
   });
 
-  it("rewrites each clause separately via pg_get_expr, never blanket-replacing", () => {
+  it("rewrites each clause separately via pg_get_expr, never blanket-replacing; wrapped detection is flattened", () => {
     expect(rlsSql).toContain("pg_get_expr");
     expect(rlsSql).toContain("USING (%s)");
     expect(rlsSql).toContain("WITH CHECK (%s)");
     expect((rlsSql.match(/ALTER POLICY/g) || []).length).toBe(2);
-    expect(rlsSql).toContain("NOT LIKE '%(select auth.uid())%'");
+    expect(rlsSql).toContain("position('(selectauth.uid()' in");
   });
 
   it("contains no destructive statements and leaves storage policies alone", () => {
     expect(rlsSql).not.toMatch(/\bDROP POLICY\b/i);
     expect(rlsSql).toContain("schemaname = 'public'");
+  });
+});
+
+describe("complete-schema-update.sql get_recommended_profiles (live-schema hardening)", () => {
+  // The block is extracted from the RAW file: the comment markers that mark
+  // its boundaries are stripped by read().
+  const recRaw = readRaw("migration/complete-schema-update.sql");
+  const recBlock = recRaw.slice(
+    recRaw.indexOf("-- 8. Create RPC function"),
+    recRaw.indexOf("-- 9. Create RPC function")
+  );
+
+  it("is schema-qualified, search_path-pinned and SECURITY INVOKER", () => {
+    expect(recBlock).toContain("CREATE OR REPLACE FUNCTION public.get_recommended_profiles(");
+    expect(recBlock).toContain("RETURNS SETOF public.profiles");
+    expect(recBlock).toContain("SECURITY INVOKER");
+    expect(recBlock).toContain("SET search_path = ''");
+  });
+
+  it("orders by columns that exist on the live schema (no last_active in the RPC)", () => {
+    expect(recBlock).not.toContain("p.last_active");
+    expect(recBlock).toContain("p.updated_at DESC NULLS LAST");
+  });
+});
+
+describe("events page live-schema host column handling", () => {
+  const page = read("src/app/events/page.tsx");
+
+  it("detects the ownership column instead of hardcoding created_by", () => {
+    expect(page).toContain("detectEventsHostColumn");
+    expect(page).toContain("host:profiles!${hostColumn}(full_name, avatar_url)");
+    expect(page).not.toContain("host:profiles!created_by(");
+  });
+
+  it("uses the detected column for the events host insert", () => {
+    expect(page).toContain("const eventInsert: Record<string, unknown> = {");
+    expect(page).toContain("eventInsert[hostColumn] = user.id;");
   });
 });
