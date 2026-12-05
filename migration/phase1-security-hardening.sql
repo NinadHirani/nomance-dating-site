@@ -124,6 +124,9 @@ END $$;
 -- predicate). Any mismatch ABORTS the run for owner review instead of
 -- overwriting a legitimate policy that merely shares a name. RLS state is
 -- verified too: with RLS disabled the policies below would mean nothing.
+-- Live-schema note (5 Dec 2026): notifications and quality_score_log do
+-- NOT exist on the live database. All checks below now use to_regclass
+-- so an absent table is reported and skipped instead of aborting.
 -- ============================================================
 DO $$
 DECLARE
@@ -134,12 +137,15 @@ BEGIN
   IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'storage.objects'::regclass) IS NOT TRUE THEN
     RAISE EXCEPTION 'preflight: RLS is not enabled on storage.objects; the policies below would not apply. Review before running.';
   END IF;
-  IF (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.notifications'::regclass) IS NOT TRUE THEN
+  IF to_regclass('public.notifications') IS NULL THEN
+    RAISE NOTICE 'preflight: public.notifications does not exist on this database; notifications policy sections will be SKIPPED (live-schema audit 5 Dec 2026: table absent).';
+  ELSIF (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.notifications')) IS NOT TRUE THEN
     RAISE EXCEPTION 'preflight: RLS is not enabled on public.notifications; the policies below would not apply. Review before running.';
   END IF;
-  IF to_regclass('public.quality_score_log') IS NOT NULL
-     AND (SELECT relrowsecurity FROM pg_class WHERE oid = 'public.quality_score_log'::regclass) IS NOT TRUE THEN
-    RAISE EXCEPTION 'preflight: RLS is not enabled on public.quality_score_log; the policies below would not apply. Review before running.';
+  IF to_regclass('public.quality_score_log') IS NOT NULL THEN
+    IF (SELECT relrowsecurity FROM pg_class WHERE oid = to_regclass('public.quality_score_log')) IS NOT TRUE THEN
+      RAISE EXCEPTION 'preflight: RLS is not enabled on public.quality_score_log; the policies below would not apply. Review before running.';
+    END IF;
   END IF;
 
   -- The four legacy "Anyone can upload X" names are safe to drop ONLY in
@@ -200,6 +206,43 @@ BEGIN
       MESSAGE = 'Preflight failed: existing policies share names with policies this script would drop/recreate but do not match the intended definitions.',
       DETAIL = coalesce(v_legacy, '') || coalesce(' | ' || v_owned, '') || coalesce(' | ' || v_service, ''),
       HINT = 'Compare each listed policy''s command, roles and predicate against the intended definition in this file. Rename or reconcile them with the owner, then rerun. Nothing was changed.';
+  END IF;
+END $$;
+
+-- ============================================================
+-- PREFLIGHT 3c (rerun safety, round 3, 5 Dec 2026): the target policy
+-- names created in section 2 ("Service role can insert ...") must
+-- either be absent or already match the exact intended shape (INSERT,
+-- service_role only, WITH CHECK (true)). An unexpected same-named
+-- definition ABORTS the run for owner review instead of being silently
+-- kept or blindly recreated: a rerun after a prior/partial application
+-- would otherwise fail with a duplicate policy name. Absent tables are
+-- excluded via to_regclass and skipped cleanly.
+-- ============================================================
+DO $$
+DECLARE v_bad text;
+BEGIN
+  SELECT string_agg(tablename || ': ' || policyname || ' (cmd=' || cmd || ', roles=' || array_to_string(roles, ',') || ', with_check=' || coalesce(with_check, 'null') || ')', '; ')
+    INTO v_bad
+  FROM pg_policies
+  WHERE schemaname = 'public'
+    AND tablename IN (
+      SELECT c.relname FROM pg_class c
+      WHERE c.oid IN (to_regclass('public.notifications'), to_regclass('public.quality_score_log'))
+        AND c.relnamespace = 'public'::regnamespace
+    )
+    AND policyname IN ('Service role can insert notifications', 'Service role can insert score log')
+    AND NOT (
+      cmd = 'INSERT'
+      AND roles = ARRAY['service_role'::name]
+      AND lower(coalesce(with_check, '')) = 'true'
+    );
+
+  IF v_bad IS NOT NULL THEN
+    RAISE EXCEPTION USING
+      MESSAGE = 'Preflight failed: a section-2 target policy exists with an unexpected definition.',
+      DETAIL = 'Found: ' || v_bad,
+      HINT = 'Compare the listed policy against the intended shape (INSERT, service_role only, WITH CHECK (true)) in this file. Reconcile it with the owner, then rerun. Nothing was changed.';
   END IF;
 END $$;
 
@@ -311,13 +354,50 @@ END $$;
 --    service-role API routes; no client insert exists in the codebase
 --    (verified by search across src/).
 -- ============================================================
-DROP POLICY IF EXISTS "System can insert notifications" ON public.notifications;
-CREATE POLICY "Service role can insert notifications"
-  ON public.notifications FOR INSERT TO service_role WITH CHECK (true);
+-- Live-schema audit (5 Dec 2026): notifications and quality_score_log do
+-- NOT exist on the live database. Guarded below: absent tables are skipped
+-- with a NOTICE instead of aborting the run; present tables get the same
+-- service-role-only policy swap as before.
+-- Rerun safety (round 3): the legacy name is dropped whenever present,
+-- and the target policy is created ONLY when absent. Preflight 3c has
+-- already verified that an existing target policy matches the intended
+-- service-role-only INSERT shape, so preserving it is safe and a rerun
+-- after a prior/partial application is now a clean no-op, not a
+-- duplicate-name failure.
+DO $$
+BEGIN
+  IF to_regclass('public.notifications') IS NULL THEN
+    RAISE NOTICE 'skipped: public.notifications does not exist; no notifications policy created (live-schema audit 5 Dec 2026: table absent).';
+  ELSE
+    DROP POLICY IF EXISTS "System can insert notifications" ON public.notifications;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'notifications'
+        AND policyname = 'Service role can insert notifications'
+    ) THEN
+      CREATE POLICY "Service role can insert notifications"
+        ON public.notifications FOR INSERT TO service_role WITH CHECK (true);
+    ELSE
+      RAISE NOTICE 'notifications: "Service role can insert notifications" already present in the intended service-role-only shape; preserved, nothing recreated.';
+    END IF;
+  END IF;
 
-DROP POLICY IF EXISTS "System can insert score log" ON public.quality_score_log;
-CREATE POLICY "Service role can insert score log"
-  ON public.quality_score_log FOR INSERT TO service_role WITH CHECK (true);
+  IF to_regclass('public.quality_score_log') IS NULL THEN
+    RAISE NOTICE 'skipped: public.quality_score_log does not exist; no score-log policy created (live-schema audit 5 Dec 2026: table absent).';
+  ELSE
+    DROP POLICY IF EXISTS "System can insert score log" ON public.quality_score_log;
+    IF NOT EXISTS (
+      SELECT 1 FROM pg_policies
+      WHERE schemaname = 'public' AND tablename = 'quality_score_log'
+        AND policyname = 'Service role can insert score log'
+    ) THEN
+      CREATE POLICY "Service role can insert score log"
+        ON public.quality_score_log FOR INSERT TO service_role WITH CHECK (true);
+    ELSE
+      RAISE NOTICE 'quality_score_log: "Service role can insert score log" already present in the intended service-role-only shape; preserved, nothing recreated.';
+    END IF;
+  END IF;
+END $$;
 
 -- ============================================================
 -- 3. MESSAGE CONTENT LIMITS (mirror of the client-side 4000 cap).

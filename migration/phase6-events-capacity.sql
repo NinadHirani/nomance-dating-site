@@ -38,6 +38,35 @@
 --   ORDER BY duplicate_rows DESC
 --   LIMIT 50;
 --
+-- ---------------------------------------------------------------------------
+-- 0a. Live-schema preflight (5 Dec 2026 audit): phase6 expects the app
+--     contract (events.created_by). The live database still carries
+--     events.host_id only, so running phase6 before phase3 would fail
+--     mid-way. Abort with an actionable message instead. Nothing here
+--     changes anything.
+-- ---------------------------------------------------------------------------
+DO $$
+BEGIN
+  IF to_regclass('public.events') IS NULL THEN
+    RAISE EXCEPTION 'phase6 preflight: public.events does not exist. Run the base schema setup first. Nothing was changed.';
+  END IF;
+  IF to_regclass('public.event_participants') IS NULL THEN
+    RAISE EXCEPTION 'phase6 preflight: public.event_participants does not exist. Run the base schema setup first. Nothing was changed.';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM information_schema.columns
+    WHERE table_schema = 'public' AND table_name = 'events' AND column_name = 'created_by'
+  ) THEN
+    IF EXISTS (
+      SELECT 1 FROM information_schema.columns
+      WHERE table_schema = 'public' AND table_name = 'events' AND column_name = 'host_id'
+    ) THEN
+      RAISE EXCEPTION 'phase6 preflight: events still uses host_id (no created_by column). Run migration/phase3-schema-alignment.sql first; phase6 expects the app contract. Nothing was changed.';
+    END IF;
+    RAISE EXCEPTION 'phase6 preflight: events has neither created_by nor host_id. Review the schema with the owner before running phase6. Nothing was changed.';
+  END IF;
+END $$;
+
 DO $$
 DECLARE
   v_dup_groups integer;

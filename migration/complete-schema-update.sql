@@ -209,12 +209,13 @@ $$;
 
 -- 9. Create RPC function: increment_likes_count
 -- ============================================================
-CREATE OR REPLACE FUNCTION increment_likes_count(post_id UUID)
+CREATE OR REPLACE FUNCTION public.increment_likes_count(post_id UUID)
 RETURNS void
 LANGUAGE plpgsql
+SET search_path = ''
 AS $$
 BEGIN
-  UPDATE posts
+  UPDATE public.posts
   SET likes_count = COALESCE(likes_count, 0) + 1
   WHERE id = post_id;
 END;
