@@ -62,15 +62,24 @@ export function Navbar() {
 
     // Subscribe to new messages if configured
     if (isSupabaseConfigured()) {
-      channel = supabase
-        .channel("unread_messages")
-        .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => {
-          fetchUnreadCount();
-        })
-        .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, () => {
-          fetchUnreadCount();
-        })
-        .subscribe();
+      // Reuse an already-subscribed channel if a remount races removeChannel,
+      // instead of throwing "cannot add callbacks after subscribe()".
+      const existing = supabase
+        .getChannels()
+        .find((c) => c.topic === "realtime:unread_messages");
+      if (existing) {
+        channel = existing;
+      } else {
+        channel = supabase
+          .channel("unread_messages")
+          .on("postgres_changes", { event: "*", schema: "public", table: "messages" }, () => {
+            fetchUnreadCount();
+          })
+          .on("postgres_changes", { event: "*", schema: "public", table: "notifications" }, () => {
+            fetchUnreadCount();
+          })
+          .subscribe();
+      }
     }
 
     return () => {
