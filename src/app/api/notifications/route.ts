@@ -187,7 +187,18 @@ export async function PATCH(request: NextRequest) {
         .eq("user_id", userId)
         .is("read_at", null);
 
-      if (error) throw error;
+      if (error) {
+        // Live-schema audit (5 Dec 2026): notifications may not exist yet on a
+        // given project (Postgres 42P01). Report a clear 503 instead of a raw
+        // 500; nothing can be marked read on a project without the table.
+        if ((error as { code?: string }).code === "42P01") {
+          return NextResponse.json(
+            { error: "Notifications storage is not provisioned on this project yet" },
+            { status: 503 }
+          );
+        }
+        throw error;
+      }
       return NextResponse.json({ success: true, message: "All notifications marked as read" });
     }
 
@@ -198,7 +209,18 @@ export async function PATCH(request: NextRequest) {
         .in("id", notification_ids)
         .eq("user_id", userId);
 
-      if (error) throw error;
+      if (error) {
+        // Live-schema audit (5 Dec 2026): notifications may not exist yet on a
+        // given project (Postgres 42P01). Report a clear 503 instead of a raw
+        // 500; nothing can be marked read on a project without the table.
+        if ((error as { code?: string }).code === "42P01") {
+          return NextResponse.json(
+            { error: "Notifications storage is not provisioned on this project yet" },
+            { status: 503 }
+          );
+        }
+        throw error;
+      }
       return NextResponse.json({ success: true, updated: notification_ids.length });
     }
 
