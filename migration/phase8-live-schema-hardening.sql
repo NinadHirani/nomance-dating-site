@@ -1,5 +1,5 @@
 -- ============================================================
--- NOMANCE PHASE 8: LIVE-SCHEMA HARDENING (5 Dec 2026)
+-- NOMANCE PHASE 8: LIVE-SCHEMA HARDENING (v2, 5 Dec 2026)
 -- OWNER STEP: run in the Supabase SQL editor after review. Nothing here
 -- is executed by the agent. Idempotent: safe to re-run. Never deletes
 -- or merges user data.
@@ -9,68 +9,99 @@
 --   * public.handle_new_user() is SECURITY DEFINER and EXECUTE is still
 --     granted to anon and authenticated. The auth trigger does not need
 --     client grants; exposing a definer function to anon is attack
---     surface. Section 1 revokes the grants and pins search_path.
+--     surface. Section 1 revokes the grants.
 --   * public.increment_likes_count(uuid) has a mutable search_path.
 --     A definer function with a caller-controlled search_path can be
---     redirected at malicious objects. Section 2 pins it.
---   * Supabase security lint: leaked-password protection DISABLED and
---     RLS performance warnings. These are NOT fixable from SQL here;
---     see section 4 for the owner dashboard step and the policy
---     rewrite pattern.
+--     redirected at malicious objects. Sections 3: the search_path pin
+--     is a REVIEWED step, NOT applied by this file.
 --
--- Coherence with the live schema (13 public tables, RLS enabled on all,
--- events still on host_id, notifications + quality_score_log ABSENT, no
--- migration history): this file touches only FUNCTIONS, so it is
--- independent of the phase 1 -> 3 -> 4 -> 6 -> 7 order and safe to run
--- before or after them.
+-- v2 change (5 Dec 2026, ChatGPT round-2 review): the actual function
+-- BODIES live on the live database and could NOT be inspected from here
+-- (no Supabase access, no migration history). The repo's own SQL even
+-- disagrees with itself:
+--   * migration/database-setup.sql defines increment_likes_count with a
+--     schema-qualified UPDATE (public.posts) and handle_new_user with a
+--     qualified INSERT (public.profiles).
+--   * migration/complete-schema-update.sql defines the same
+--     increment_likes_count with an UNQUALIFIED UPDATE (posts).
+-- ALTER FUNCTION ... SET search_path = '' is only safe when every table
+-- reference in the ACTUAL body is schema-qualified; applied to an
+-- unqualified body it breaks the function outright (the `posts` variant
+-- would fail with `relation "posts" does not exist` on the next like).
+-- So v2 applies only the provably safe grants changes (sections 1-2)
+-- and hands the search_path pins to the owner with a read-only review
+-- procedure (section 3). The repo definitions were aligned in the same
+-- PR (qualified names + pinned search_path) so fresh setups are born
+-- safe; the live bodies still need the owner's one-query check.
+--
+-- Why the REVOKE is safe for the signup trigger: PostgreSQL checks
+-- EXECUTE on a trigger function when the trigger is CREATED, not on
+-- every firing, so the auth.users trigger keeps working after the
+-- client grants are revoked (this matches Supabase's own hardening
+-- guidance). The app calls increment_likes_count as the signed-in user
+-- (src/app/social/page.tsx), so its authenticated grant is kept.
 -- ============================================================
 
 -- ------------------------------------------------------------
--- 0. Preflight: proceed only when the functions exist under the
---    signatures the code and migrations use. Nothing is changed
---    unless both are found.
+-- 1. SAFE: revoke client EXECUTE on handle_new_user. Rerunnable.
+--    Trigger execution is unaffected (see header note).
 -- ------------------------------------------------------------
 DO $$
-DECLARE
-  v_missing text;
 BEGIN
   IF to_regprocedure('public.handle_new_user()') IS NULL THEN
-    v_missing := coalesce(v_missing || ', ', '') || 'public.handle_new_user()';
-  END IF;
-  IF to_regprocedure('public.increment_likes_count(uuid)') IS NULL THEN
-    v_missing := coalesce(v_missing || ', ', '') || 'public.increment_likes_count(uuid)';
-  END IF;
-  IF v_missing IS NOT NULL THEN
-    RAISE EXCEPTION USING
-      MESSAGE = format('phase8 preflight: function(s) not found under the expected signature: %s.', v_missing),
-      HINT = 'The live database may define a different signature (e.g. increment_likes_count over a bigint id). Inspect with: SELECT p.proname, pg_get_function_arguments(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = ''public'' AND p.proname IN (''handle_new_user'', ''increment_likes_count''); then adjust this file before running. Nothing was changed.';
+    RAISE NOTICE 'phase8: public.handle_new_user() not found under the expected signature; revoke skipped.';
+  ELSE
+    REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM anon, authenticated, public;
   END IF;
 END $$;
 
 -- ------------------------------------------------------------
--- 1. handle_new_user: revoke client EXECUTE grants, pin search_path.
---    Rerunnable: REVOKE and ALTER FUNCTION are idempotent.
---    Safe for the signup trigger: trigger functions run with the
---    function owner's rights, not the caller's EXECUTE grant, so the
---    auth.users trigger keeps working.
+-- 2. SAFE: revoke anon/public EXECUTE on increment_likes_count.
+--    The authenticated grant stays: the app calls this RPC as the
+--    signed-in user. Rerunnable.
 -- ------------------------------------------------------------
-REVOKE EXECUTE ON FUNCTION public.handle_new_user() FROM anon, authenticated, public;
-ALTER FUNCTION public.handle_new_user() SET search_path = '';
+DO $$
+BEGIN
+  IF to_regprocedure('public.increment_likes_count(uuid)') IS NULL THEN
+    RAISE NOTICE 'phase8: public.increment_likes_count(uuid) not found under the expected signature; revoke skipped. If the live signature differs (e.g. bigint id), inspect with: SELECT p.proname, pg_get_function_arguments(p.oid) FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace WHERE n.nspname = ''public'' AND p.proname IN (''handle_new_user'', ''increment_likes_count'');';
+  ELSE
+    REVOKE EXECUTE ON FUNCTION public.increment_likes_count(uuid) FROM anon, public;
+  END IF;
+END $$;
 
 -- ------------------------------------------------------------
--- 2. increment_likes_count: pin search_path (was mutable).
---    The body references public.posts schema-qualified, so an empty
---    search_path is safe. The SECURITY attribute is left as found;
---    review it with the owner (the consolidated setup defines it
---    SECURITY DEFINER, which is exactly why a pinned search_path
---    matters).
+-- 3. OWNER-REVIEWED: pin search_path on both functions. NOT applied
+--    by this file. Apply only after the body review below.
+--
+--    Read-only review query (run in the SQL editor):
+--
+--      SELECT p.proname, pg_get_function_arguments(p.oid) AS args,
+--             p.prosecdef AS security_definer, p.proconfig AS settings,
+--             pg_get_functiondef(p.oid) AS body
+--      FROM pg_proc p
+--      JOIN pg_namespace n ON n.oid = p.pronamespace
+--      WHERE n.nspname = 'public'
+--        AND p.proname IN ('handle_new_user', 'increment_likes_count');
+--
+--    Confirm EVERY table reference in body is schema-qualified
+--    (public.posts, public.profiles, ...). If yes, run:
+--
+--      ALTER FUNCTION public.handle_new_user() SET search_path = '';
+--      ALTER FUNCTION public.increment_likes_count(uuid) SET search_path = '';
+--
+--    If NO (e.g. the live body matches the unqualified complete-schema-
+--    update.sql variant with `UPDATE posts`), do NOT pin the path as is:
+--    fix the body first with a single CREATE OR REPLACE FUNCTION that
+--    schema-qualifies the references AND sets search_path in the same
+--    statement, then re-verify. One statement avoids a broken window.
 -- ------------------------------------------------------------
-ALTER FUNCTION public.increment_likes_count(uuid) SET search_path = '';
+-- ALTER FUNCTION public.handle_new_user() SET search_path = '';
+-- ALTER FUNCTION public.increment_likes_count(uuid) SET search_path = '';
 
 -- ------------------------------------------------------------
--- 3. Verification (read-only).
---    Expected: anon/authenticated grant checks = false; proconfig shows
---    search_path=- for both functions.
+-- 4. Verification (read-only). Expected: anon/authenticated grant on
+--    handle_new_user = false; proconfig shows search_path=- only for
+--    functions the owner pinned in section 3.
 -- ------------------------------------------------------------
 SELECT 'function grant check' AS check, jsonb_build_object(
   'handle_new_user_anon', has_function_privilege('anon', 'public.handle_new_user()', 'EXECUTE'),
@@ -87,7 +118,7 @@ WHERE n.nspname = 'public'
   AND p.proname IN ('handle_new_user', 'increment_likes_count');
 
 -- ------------------------------------------------------------
--- 4. NOT FIXABLE FROM SQL (owner dashboard/config steps)
+-- 5. NOT FIXABLE FROM SQL (owner dashboard/config steps)
 -- ------------------------------------------------------------
 -- a. Leaked-password protection is DISABLED (security lint).
 --    Owner step: Supabase Dashboard -> Authentication -> Policies ->
