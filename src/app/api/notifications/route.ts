@@ -58,7 +58,16 @@ export async function GET(request: NextRequest) {
       .order("created_at", { ascending: false })
       .limit(50);
 
-    if (error) throw error;
+    if (error) {
+      // Live-schema audit (5 Dec 2026): notifications may not exist yet on a
+      // given project (Postgres 42P01). Degrade to an empty list instead of a
+      // 500 so authenticated users are not locked out of the app shell.
+      if ((error as { code?: string }).code === "42P01") {
+        console.warn("notifications table missing; returning empty list");
+        return NextResponse.json({ notifications: [], unread_count: 0 });
+      }
+      throw error;
+    }
 
     const { count: unreadCount } = await db
       .from("notifications")
@@ -129,7 +138,17 @@ export async function POST(request: NextRequest) {
       .select()
       .single();
 
-    if (error) throw error;
+    if (error) {
+      // Live-schema audit (5 Dec 2026): notifications may not exist yet on a
+      // given project (Postgres 42P01). Report a clear 503 instead of a raw 500.
+      if ((error as { code?: string }).code === "42P01") {
+        return NextResponse.json(
+          { error: "Notifications storage is not provisioned on this project yet" },
+          { status: 503 }
+        );
+      }
+      throw error;
+    }
 
     return NextResponse.json({ success: true, notification: data });
   } catch (error: unknown) {

@@ -102,12 +102,22 @@ async function updateUserScore(supabaseAdmin: SupabaseClient, userId: string): P
     .eq("id", userId);
 
   // Log the update
-  await supabaseAdmin.from("quality_score_log").insert({
+  const { error: logError } = await supabaseAdmin.from("quality_score_log").insert({
     user_id: userId,
     event_type: "scheduled_recalculation",
     score_change: newScore - (profile.quality_score || 100),
     new_score: newScore,
   });
+  // Live-schema audit (5 Dec 2026): quality_score_log may not exist yet on a
+  // given project (Postgres 42P01). The profile score update already
+  // succeeded; surface the issue but never fail the request over the log.
+  if (logError) {
+    if ((logError as { code?: string }).code === "42P01") {
+      console.warn("quality_score_log table missing; skipping score log entry");
+    } else {
+      console.error("quality_score_log insert failed:", logError);
+    }
+  }
 
   return newScore;
 }
