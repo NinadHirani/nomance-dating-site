@@ -90,15 +90,8 @@ function AuthContent() {
 
     try {
       if (isSignUp) {
-        const { error } = await supabase.auth.signUp({
-          email,
-          password,
-          options: {
-            emailRedirectTo: `${window.location.origin}/auth/callback`,
-          },
-        });
-        if (error) throw error;
-        toast.success("Frequency initialized! Check your email to confirm.");
+        toast.error("New registrations are paused. The pilot is invitation-only for adults.");
+        return;
       } else {
         const { error } = await supabase.auth.signInWithPassword({
           email,
@@ -116,6 +109,10 @@ function AuthContent() {
   };
 
   const handleGoogleAuth = async () => {
+    if (process.env.NEXT_PUBLIC_NOMANCE_OAUTH_EXISTING_ONLY !== "true") {
+      toast.error("OAuth is paused until invite-only configuration is verified. Existing email accounts can sign in.");
+      return;
+    }
     try {
       setLoading(true);
       const { error } = await supabase.auth.signInWithOAuth({
@@ -378,10 +375,10 @@ function AuthContent() {
               </div>
               
               <button
-                onClick={() => setIsSignUp(!isSignUp)}
+                onClick={() => { if (isSignUp) setIsSignUp(false); else toast.info("New registration is invitation-only for adults."); }}
                 className="w-full text-xs font-black text-zinc-400 hover:text-primary transition-colors flex items-center justify-center gap-2 uppercase tracking-widest"
               >
-                {isSignUp ? "Existing Frequency? Sign In" : "New Signal? Fresh Login"}
+                {isSignUp ? "Existing Frequency? Sign In" : "Invitation-only adult pilot"}
               </button>
 
             </CardFooter>

@@ -15,41 +15,18 @@
 // one function and touches no existing data.
 import { createClient, SupabaseClient } from "@supabase/supabase-js";
 import { RateLimitStore, setRateLimitStore } from "./rate-limit";
-
-interface RateLimitRpcRow {
-  count: number;
-  reset_at: string | number;
-}
+import { validatedRateWindow } from "./shared-window";
 
 export function createSupabaseRateLimitStore(client: SupabaseClient): RateLimitStore {
   return {
     async increment(key, windowMs, now) {
-      try {
-        const { data, error } = await client.rpc("rate_limit_increment", {
-          p_key: key,
-          p_window_ms: windowMs,
-          p_now: new Date(now).toISOString(),
-        });
-        if (error || data == null) {
-          // FAIL-OPEN by design, documented: availability beats strictness and
-          // this matches the in-memory limiter's best-effort contract. A
-          // missing function (PGRST202) means the owner has not run the
-          // phase 7 migration yet; a dead database is treated the same way
-          // rather than taking every request down.
-          console.error(
-            "[rate-limit] shared store unavailable, failing open:",
-            error?.message ?? "empty result"
-          );
-          return { count: 1, resetAt: now + windowMs };
-        }
-        const row = (Array.isArray(data) ? data[0] : data) as RateLimitRpcRow;
-        const resetAt =
-          typeof row.reset_at === "number" ? row.reset_at : new Date(row.reset_at).getTime();
-        return { count: Number(row.count), resetAt };
-      } catch (err) {
-        console.error("[rate-limit] shared store threw, failing open:", err);
-        return { count: 1, resetAt: now + windowMs };
-      }
+      const { data, error } = await client.rpc("rate_limit_increment", {
+        p_key: key,
+        p_window_ms: windowMs,
+        p_now: new Date(now).toISOString(),
+      });
+      if (error || data == null) throw new Error("Shared rate limiter unavailable");
+      return validatedRateWindow(data, now);
     },
   };
 }
@@ -79,9 +56,8 @@ export function initSharedRateLimitStore(
   const url = process.env.NEXT_PUBLIC_SUPABASE_URL;
   const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!url || !key || key.includes("YOUR_")) {
-    console.warn(
-      "[rate-limit] RATE_LIMIT_STORE=supabase is set but service-role credentials are missing; staying on the per-instance in-memory limiter"
-    );
+    console.warn("[rate-limit] Shared store requested but credentials are missing; protected requests will fail closed.");
+    setRateLimitStore({ increment() { throw new Error("Shared rate limiter unavailable"); } });
     return;
   }
   setRateLimitStore(createSupabaseRateLimitStore(buildClient()));

@@ -29,7 +29,8 @@ export async function requireUser(
   if (!supabaseAdmin) {
     return { response: NextResponse.json({ error: "Service unavailable" }, { status: 503 }) };
   }
-  const token = request.headers.get("authorization")?.replace("Bearer ", "");
+  const header = request.headers.get("authorization");
+  const token = header?.startsWith("Bearer ") ? header.slice(7).trim() : null;
   if (!token) {
     return { response: NextResponse.json({ error: "Unauthorized" }, { status: 401 }) };
   }
@@ -51,7 +52,9 @@ export async function enforceRateLimit(
 ): Promise<NextResponse | null> {
   sweepRateLimits();
   const identity = userId ?? clientIdentifier(request);
-  const result = await rateLimit(`${routeName}:${identity}`, limit, windowMs);
+  let result;
+  try { result = await rateLimit(`${routeName}:${identity}`, limit, windowMs); }
+  catch { return NextResponse.json({ error: "Safety rate limit service unavailable. Please retry later." }, { status: 503 }); }
   if (!result.ok) {
     return NextResponse.json(
       { error: "Too many requests. Please slow down." },

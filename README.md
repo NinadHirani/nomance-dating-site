@@ -1,3 +1,5 @@
+> **Pilot hold:** New self-registration is disabled in this draft UI, and OAuth requires owner-verified existing-account-only configuration. This client restriction is not an authentication security boundary: disable public signups at Supabase Auth and verify invitations, age policy, blocking, reporting, storage rules and staffed moderation before exposing real registrations. When the shared rate limiter is selected, outages or invalid RPC results now reject protected API requests instead of admitting unlimited requests. No payment or production migration is included.
+
 # Nomance Dating Site
 
 A dating platform built around intentional connections — matching people by shared values and relationship goals instead of surface-level swiping.

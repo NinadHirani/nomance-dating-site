@@ -38,18 +38,14 @@ describe("createSupabaseRateLimitStore", () => {
     expect(win.resetAt).toBe(1700000005000);
   });
 
-  it("fails open on an rpc error with a fresh window (documented availability-first choice)", async () => {
+  it("fails closed on an rpc error", async () => {
     const client = stubClient({ data: null, error: { message: "PGRST202 function not found" } });
-    const win = await createSupabaseRateLimitStore(client).increment("k", 60000, NOW);
-    expect(win.count).toBe(1);
-    expect(win.resetAt).toBe(NOW + 60000);
+    await expect(createSupabaseRateLimitStore(client).increment("k", 60000, NOW)).rejects.toThrow();
   });
 
-  it("fails open when the database client throws", async () => {
+  it("fails closed when the database client throws", async () => {
     const client = stubClient(new Error("connection refused"));
-    const win = await createSupabaseRateLimitStore(client).increment("k", 60000, NOW);
-    expect(win.count).toBe(1);
-    expect(win.resetAt).toBe(NOW + 60000);
+    await expect(createSupabaseRateLimitStore(client).increment("k", 60000, NOW)).rejects.toThrow();
   });
 });
 
@@ -72,7 +68,7 @@ describe("initSharedRateLimitStore (opt-in wiring)", () => {
     expect((await rateLimit("plain-key", 5, 60000, 1000)).ok).toBe(true);
   });
 
-  it("does not swap the store when service-role credentials are missing", async () => {
+  it("fails closed when shared store credentials are missing", async () => {
     vi.stubEnv("RATE_LIMIT_STORE", "supabase");
     vi.stubEnv("NEXT_PUBLIC_SUPABASE_URL", "");
     vi.stubEnv("SUPABASE_SERVICE_ROLE_KEY", "");
@@ -82,6 +78,7 @@ describe("initSharedRateLimitStore (opt-in wiring)", () => {
       return stubClient({ data: null, error: null }) as unknown as SupabaseClient;
     });
     expect(built).toBe(0);
+    await expect(rateLimit("missing", 5, 60000, NOW)).rejects.toThrow();
   });
 
   it("swaps the global store when opted in with credentials, and the limiter routes through it", async () => {
