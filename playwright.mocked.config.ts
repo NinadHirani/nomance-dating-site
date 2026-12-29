@@ -27,7 +27,7 @@ export default defineConfig({
   workers: 1,
   reporter: process.env.CI ? "list" : "list",
   use: {
-    ...devices["Desktop Chrome"],
+    ...devices[process.env.MOBILE_REVIEW === "1" ? "Pixel 5" : "Desktop Chrome"],
     baseURL: `http://127.0.0.1:${PORT}`,
     trace: "retain-on-failure",
   },

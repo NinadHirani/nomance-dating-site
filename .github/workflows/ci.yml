@@ -10,7 +10,7 @@ permissions:
 
 jobs:
   verify:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
         with:
@@ -30,7 +30,7 @@ jobs:
         run: npm run build
 
   e2e:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     needs: verify
     steps:
       - uses: actions/checkout@v4
@@ -59,6 +59,22 @@ jobs:
           npm run e2e:mocked
         env:
           CI: true
+      - name: Mobile Chrome guest and mocked authenticated flows
+        if: github.ref == 'refs/heads/unknown-developer/implementation-readiness'
+        env:
+          CI: true
+          MOBILE_REVIEW: '1'
+        run: |
+          rm -rf .next
+          npm run build
+          npm run e2e:demo
+          rm -rf .next .next-e2e-mock
+          NEXT_PUBLIC_SUPABASE_URL=http://127.0.0.1:54321 \
+          NEXT_PUBLIC_SUPABASE_ANON_KEY=e2e-anon-key \
+          SUPABASE_SERVICE_ROLE_KEY=e2e-service-role-key \
+          npm run build
+          cp -r .next .next-e2e-mock
+          npm run e2e:mocked
       - name: Upload traces on failure
         if: failure()
         uses: actions/upload-artifact@v4
