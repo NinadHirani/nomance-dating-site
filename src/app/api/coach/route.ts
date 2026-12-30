@@ -1,7 +1,8 @@
 import { NextRequest, NextResponse } from "next/server";
-import { createClient } from "@supabase/supabase-js";
 import OpenAI from "openai";
-import { requireUser, enforceRateLimit, isGuestRequest, getSupabaseAdmin, resolveApiRouteMode, bindProfileUserId } from "@/lib/api-auth";
+import { requireUser, enforceRateLimit, getSupabaseAdmin, resolveApiRouteMode, bindProfileUserId } from "@/lib/api-auth";
+
+import { readCoachInput } from "@/lib/coach-input";
 
 // Prevent Next.js from pre-rendering this route at build time
 export const dynamic = "force-dynamic";
@@ -17,9 +18,6 @@ function stableHash(input: string): number {
 
 export async function POST(request: NextRequest) {
   try {
-    const body = await request.json();
-    const { action, type, bio, message, conversationHistory = [] } = body;
-    const requestType = action || type;
 
     // Phase 4 (D8) + security review: the demo path requires the EXPLICIT
     // guest-mode cookie. A missing admin configuration alone is never
@@ -42,16 +40,10 @@ export async function POST(request: NextRequest) {
       return NextResponse.json({ error: "Service unavailable" }, { status: 503 });
     }
 
-    // Input caps mirror the DB constraints (phase1 migration + phase4 posts cap).
-    if (typeof bio === "string" && bio.length > 2000) {
-      return NextResponse.json({ error: "Bio too long (max 2000 chars)" }, { status: 400 });
-    }
-    if (typeof message === "string" && message.length > 4000) {
-      return NextResponse.json({ error: "Message too long (max 4000 chars)" }, { status: 400 });
-    }
-    if (!Array.isArray(conversationHistory) || conversationHistory.length > 50) {
-      return NextResponse.json({ error: "conversationHistory too long (max 50 items)" }, { status: 400 });
-    }
+    // Enforce authentication and rate limits before consuming the request body.
+    const input = await readCoachInput(request);
+    if (!input.ok) return NextResponse.json({ error: input.error }, { status: input.status });
+    const { requestType, bio, message, conversationHistory } = input.data;
 
     const hasOpenAI = Boolean(process.env.OPENAI_API_KEY && !process.env.OPENAI_API_KEY.includes("your-api-key"));
     // PAID-API GATE (security review round 3): the guest cookie is
@@ -68,6 +60,7 @@ export async function POST(request: NextRequest) {
         try {
           const response = await openai.chat.completions.create({
             model: "gpt-4o-mini",
+            max_completion_tokens: 600,
             messages: [
               {
                 role: "system",
@@ -87,8 +80,8 @@ export async function POST(request: NextRequest) {
             tips: parsed.tips || [],
             improved: parsed.improved || "",
           });
-        } catch (openaiErr) {
-          console.warn("OpenAI bio analysis fallback:", openaiErr);
+        } catch {
+          console.warn("OpenAI bio analysis fallback");
         }
       }
 
@@ -110,6 +103,7 @@ export async function POST(request: NextRequest) {
         try {
           const response = await openai.chat.completions.create({
             model: "gpt-4o-mini",
+            max_completion_tokens: 600,
             messages: [
               {
                 role: "system",
@@ -129,8 +123,8 @@ export async function POST(request: NextRequest) {
             tips: parsed.tips || [],
             scores: parsed.scores || {},
           });
-        } catch (openaiErr) {
-          console.warn("OpenAI photo analysis fallback:", openaiErr);
+        } catch {
+          console.warn("OpenAI photo analysis fallback");
         }
       }
 
@@ -159,15 +153,15 @@ export async function POST(request: NextRequest) {
           // caller can read another user's profile context into the prompt.
           // Guest/demo callers have no session and get no profile context.
           let profile = null;
-          const contextUserId = bindProfileUserId(sessionUserId, body.userId);
+          const contextUserId = bindProfileUserId(sessionUserId);
           if (contextUserId) {
             try {
               const supabaseAdmin = getSupabaseAdmin();
               if (supabaseAdmin) {
-                const { data } = await supabaseAdmin.from("profiles").select("*").eq("id", contextUserId).single();
+                const { data } = await supabaseAdmin.from("profiles").select("values,intent").eq("id", contextUserId).single();
                 profile = data;
               }
-            } catch (e) {}
+            } catch { /* Profile context is optional. */ }
           }
 
           const systemPrompt = `You are Aura Coach, a warm, emotionally intelligent dating and relationship advisor. Keep responses conversational, concise, and practical.${profile ? ` User values: ${profile.values?.join(", ")}, intent: ${profile.intent}` : ""}`;
@@ -179,6 +173,7 @@ export async function POST(request: NextRequest) {
 
           const response = await openai.chat.completions.create({
             model: "gpt-4o-mini",
+            max_completion_tokens: 600,
             messages: [
               { role: "system", content: systemPrompt },
               ...messages,
@@ -190,8 +185,8 @@ export async function POST(request: NextRequest) {
             message: assistantMessage,
             response: assistantMessage,
           });
-        } catch (openaiErr) {
-          console.warn("OpenAI chat fallback:", openaiErr);
+        } catch {
+          console.warn("OpenAI chat fallback");
         }
       }
 
@@ -214,8 +209,8 @@ export async function POST(request: NextRequest) {
     }
 
     return NextResponse.json({ error: "Invalid request type" }, { status: 400 });
-  } catch (error: unknown) {
-    console.error("Coach API error:", error);
+  } catch {
+    console.error("Coach API error");
     return NextResponse.json({ error: "Coach is unavailable right now. Please try again." }, { status: 500 });
   }
 }

@@ -62,6 +62,10 @@ Without Supabase credentials the app runs in demo mode with sample profiles.
 
 Run the SQL files in `migration/` in your Supabase SQL editor. See `DATABASE_SETUP_GUIDE.md` and `SUPABASE_SETUP.md` (Google OAuth) for details.
 
+## Coach input safeguards
+
+The coach authenticates/rate-limits before reading a bounded 64 KiB body. Conversation history accepts only user/assistant text (12 turns, 16,000 combined characters), with no caller-supplied system messages or profile identifiers. The authenticated provider path requests at most 600 completion tokens; profile context selects only values and intent. Guest mode remains local and never calls a paid provider.
+
 ## Scripts
 
 ```bash
