@@ -4,6 +4,7 @@ import type { PostRow, ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { isDemoContext } from "@/lib/demo-mode";
+import { readDemoProfile } from "@/lib/profile-safety";
 import { getActiveUser, DEMO_USER, minimalProfileFrom, type CurrentUser } from "@/lib/auth-helper";
 import { LoadingScreen } from "@/components/loading-screen";
 import { Button } from "@/components/ui/button";
@@ -33,12 +34,12 @@ export default function ProfilePage() {
   const [profile, setProfile] = useState<Partial<ProfileRow> | null>(null);
   const [posts, setPosts] = useState<PostRow[]>([]);
   const [stats, setStats] = useState<AuraStats>({
-    sparksReceived: 4,
-    sparksGiven: 7,
-    matchRate: 50,
-    totalMatches: 2,
-    profileViews: 19,
-    messagesExchanged: 12,
+    sparksReceived: 0,
+    sparksGiven: 0,
+    matchRate: 0,
+    totalMatches: 0,
+    profileViews: 0,
+    messagesExchanged: 0,
   });
 
   const [isEditingPost, setIsEditingPost] = useState(false);
@@ -62,16 +63,10 @@ export default function ProfilePage() {
       setUser(activeUser);
       const activeUserId = activeUser.id;
 
-      // Check localStorage for any local edits first
-      let localDraft: Partial<ProfileRow> | null = null;
-      if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("nomance_profile");
-        if (saved) {
-          try { localDraft = JSON.parse(saved); } catch (e) {}
-        }
-      }
+      const demo = isDemoContext(activeUser);
+      const localDraft = demo ? readDemoProfile(localStorage, activeUserId) : null;
 
-      if (isSupabaseConfigured()) {
+      if (!demo && isSupabaseConfigured()) {
         try {
           const { data, error } = await supabase
             .from("profiles")
@@ -79,11 +74,11 @@ export default function ProfilePage() {
             .eq("id", activeUserId)
             .single();
 
-          if (data) {
-            setProfile({ ...data, ...(localDraft || {}) });
+          if (!error && data) {
+            setProfile(data);
           } else {
             // Real user with no profile row yet: auth identity only, no demo data.
-            setProfile(localDraft || minimalProfileFrom(activeUser));
+            setProfile(minimalProfileFrom(activeUser));
           }
 
           const { data: postsData } = await supabase
@@ -123,7 +118,7 @@ export default function ProfilePage() {
           const totalMatches = acceptedMatches.length;
           const matchRate = (sparksGiven + sparksReceived) > 0 
             ? Math.round((totalMatches / (sparksGiven + sparksReceived)) * 100) 
-            : 50;
+            : 0;
 
           // Real counts only: no invented defaults.
           setStats({
@@ -137,7 +132,7 @@ export default function ProfilePage() {
 
           return;
         } catch (dbErr) {
-          console.warn("DB profile query warning, using local/demo profile:", dbErr);
+          console.warn("Profile query failed; showing auth identity only:", dbErr);
         }
       }
 
@@ -154,7 +149,7 @@ export default function ProfilePage() {
           messagesExchanged: 12,
         });
       } else {
-        setProfile(localDraft || minimalProfileFrom(activeUser));
+        setProfile(minimalProfileFrom(activeUser));
         setStats({
           sparksReceived: 0,
           sparksGiven: 0,
@@ -174,44 +169,34 @@ export default function ProfilePage() {
     }
   };
 
-  const handleLogout = async () => {
+  const leaveAccount = async (destination: string) => {
     try {
-      if (typeof window !== "undefined") {
-        localStorage.removeItem("nomance_guest_mode");
-        document.cookie = "nomance_guest_mode=; path=/; max-age=0";
+      localStorage.removeItem("nomance_guest_mode");
+      localStorage.removeItem("nomance_guest_user");
+      localStorage.removeItem("nomance_demo_profile_v1");
+      localStorage.removeItem("nomance_profile");
+      localStorage.removeItem("adminBypass");
+      document.cookie = "nomance_guest_mode=; path=/; max-age=0";
+      if (user && !isDemoContext(user) && isSupabaseConfigured()) {
+        const { error } = await supabase.auth.signOut();
+        if (error) throw error;
       }
-      if (isSupabaseConfigured()) {
-        await supabase.auth.signOut();
-      }
-      toast.success("Logged out successfully");
-      router.push("/auth");
-    } catch (error: unknown) {
-      router.push("/auth");
+      router.push(destination);
+    } catch {
+      toast.error("Could not complete sign out. Please retry.");
     }
   };
-
-  const handleSwitchAccount = async () => {
-    toast.info("Logging out to switch account...");
-    setTimeout(async () => {
-      await supabase.auth.signOut();
-      router.push("/auth");
-    }, 1000);
-  };
-
-  const handleAddAccount = async () => {
-    toast.info("Redirecting to create a new account...");
-    setTimeout(async () => {
-      await supabase.auth.signOut();
-      router.push("/auth?mode=signup");
-    }, 1000);
-  };
+  const handleLogout = () => leaveAccount("/auth");
+  const handleSwitchAccount = () => leaveAccount("/auth");
+  const handleAddAccount = () => leaveAccount("/auth?mode=signup");
 
   const handleDeletePost = async (postId: string) => {
+    if (!user || isDemoContext(user)) { toast.error("Demo posts cannot be changed."); return; }
     try {
       const { error } = await supabase
         .from("posts")
         .delete()
-        .eq("id", postId);
+        .eq("id", postId).eq("user_id", user.id);
 
       if (error) throw error;
 
@@ -224,6 +209,7 @@ export default function ProfilePage() {
   };
 
   const handleEditPost = async () => {
+    if (!user || isDemoContext(user)) { toast.error("Demo posts cannot be changed."); return; }
     if (!editingPostId || !editingPostContent.trim()) {
       toast.error("Post content cannot be empty");
       return;
@@ -233,7 +219,7 @@ export default function ProfilePage() {
       const { error } = await supabase
         .from("posts")
         .update({ content: editingPostContent })
-        .eq("id", editingPostId);
+        .eq("id", editingPostId).eq("user_id", user.id);
 
       if (error) throw error;
 

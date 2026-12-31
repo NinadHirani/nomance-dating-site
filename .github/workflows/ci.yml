@@ -82,3 +82,26 @@ jobs:
           name: playwright-traces
           path: test-results/
           retention-days: 5
+
+  profile-admission-sql:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: fixture
+          POSTGRES_PASSWORD: fixture-only
+          POSTGRES_DB: nomance_fixture
+        options: >-
+          --health-cmd "pg_isready -U fixture -d nomance_fixture"
+          --health-interval 5s --health-timeout 5s --health-retries 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Verify draft constraints in a disposable database
+        run: |
+          docker cp docs/sql/profile-admission-draft.sql "${{ job.services.postgres.id }}:/tmp/profile-admission-draft.sql"
+          sed 's@../docs/sql/profile-admission-draft.sql@profile-admission-draft.sql@g' tests/profile-admission-fixture.sql > /tmp/profile-admission-fixture.sql
+          docker cp /tmp/profile-admission-fixture.sql "${{ job.services.postgres.id }}:/tmp/profile-admission-fixture.sql"
+          docker exec "${{ job.services.postgres.id }}" psql -v ON_ERROR_STOP=1 -U fixture -d nomance_fixture -f /tmp/profile-admission-fixture.sql

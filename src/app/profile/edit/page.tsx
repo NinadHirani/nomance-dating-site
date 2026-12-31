@@ -2,9 +2,10 @@
 
 import type { ProfileRow } from "@/types/models";
 import { useState, useEffect } from "react";
-import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
+import { approximateLocation, isAdultBirthDate, latestAdultBirthDate, readDemoProfile, writeDemoProfile } from "@/lib/profile-safety";
 import { isDemoContext } from "@/lib/demo-mode";
-import { getActiveUser, DEMO_USER, minimalProfileFrom, type CurrentUser } from "@/lib/auth-helper";
+import { getActiveUser, DEMO_USER, type CurrentUser } from "@/lib/auth-helper";
 import { Navbar } from "@/components/navbar";
 import { Button } from "@/components/ui/button";
 import { Input } from "@/components/ui/input";
@@ -48,6 +49,7 @@ export default function EditProfilePage() {
   const router = useRouter();
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [loadFailed, setLoadFailed] = useState(false);
   const [user, setUser] = useState<CurrentUser | null>(null);
   const [photos, setPhotos] = useState<string[]>([]);
   const [profile, setProfile] = useState<EditableProfile>({
@@ -71,6 +73,7 @@ export default function EditProfilePage() {
   const fetchProfile = async () => {
     try {
       setLoading(true);
+      setLoadFailed(false);
       const activeUser = await getActiveUser();
       if (!activeUser) {
         router.push("/auth");
@@ -78,45 +81,42 @@ export default function EditProfilePage() {
       }
       setUser(activeUser);
 
-      // Check localStorage first
-      let cachedProfile: Partial<ProfileRow> | null = null;
-      if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("nomance_profile");
-        if (saved) {
-          try { cachedProfile = JSON.parse(saved); } catch (e) {}
-        }
-      }
+      const demo = isDemoContext(activeUser);
+      const cachedProfile = demo ? readDemoProfile(localStorage, activeUser.id) : null;
 
-      if (isSupabaseConfigured()) {
+      if (!demo) {
         const { data, error } = await supabase
           .from("profiles")
           .select("*")
           .eq("id", activeUser.id)
           .single();
-
-        if (data) {
-          setProfile({
-            full_name: data.full_name || "",
-            username: data.username || "",
-            bio: data.bio || "",
-            intent: data.intent || "life_partner",
-            gender: data.gender || "other",
-            birth_date: data.birth_date || "",
-            values: Array.isArray(data.values) ? data.values : [],
-            avatar_url: data.avatar_url || "",
-            photos: Array.isArray(data.photos) ? data.photos : [],
-            location_lat: data.location_lat || null,
-            location_lng: data.location_lng || null,
-          });
+        if (error || !data) {
+          setLoadFailed(true);
+          toast.error("Could not load your profile. Reload before editing.");
           return;
         }
+        const savedPhotos = Array.isArray(data.photos) ? data.photos : [];
+        setPhotos(savedPhotos);
+        setProfile({
+          full_name: data.full_name || "",
+          username: data.username || "",
+          bio: data.bio || "",
+          intent: data.intent || "life_partner",
+          gender: data.gender || "other",
+          birth_date: data.birth_date || "",
+          values: Array.isArray(data.values) ? data.values : [],
+          avatar_url: data.avatar_url || "",
+          photos: savedPhotos,
+          ...approximateLocation(data.location_lat, data.location_lng),
+        });
+        return;
       }
 
       // Fallback: cached local edits, then (demo mode only) demo data; real
       // users get their auth identity with blank fields, never invented
       // values like a preset bio or seeded "values".
-      const base: Partial<ProfileRow> = cachedProfile
-        || (isDemoContext(activeUser) ? DEMO_USER : minimalProfileFrom(activeUser));
+      const base: Partial<ProfileRow> = cachedProfile || DEMO_USER;
+      setPhotos(Array.isArray(base.photos) ? base.photos : []);
       setProfile({
         full_name: base.full_name || "",
         username: base.username || "",
@@ -127,13 +127,14 @@ export default function EditProfilePage() {
         values: Array.isArray(base.values) ? base.values : [],
         avatar_url: base.avatar_url || "",
         photos: Array.isArray(base.photos) ? base.photos : [],
-        location_lat: base.location_lat || null,
-        location_lng: base.location_lng || null,
+        location_lat: null,
+        location_lng: null,
       });
 
     } catch (error: unknown) {
       console.error("Error fetching profile:", error);
-      toast.error("Failed to load profile, using local draft");
+      setLoadFailed(true);
+      toast.error("Failed to load profile. Reload before editing.");
     } finally {
       setLoading(false);
     }
@@ -146,6 +147,14 @@ export default function EditProfilePage() {
       return;
     }
 
+    if (loadFailed) {
+      toast.error("Reload your profile before saving.");
+      return;
+    }
+    if (!isAdultBirthDate(profile.birth_date)) {
+      toast.error("Nomance is an adult-only pilot. Enter a valid date of birth.");
+      return;
+    }
     try {
       setSaving(true);
 
@@ -160,49 +169,22 @@ export default function EditProfilePage() {
         values: profile.values || [],
         photos: profile.photos || [],
         avatar_url: profile.avatar_url || null,
-        location_lat: profile.location_lat,
-        location_lng: profile.location_lng,
+        ...approximateLocation(profile.location_lat, profile.location_lng),
         last_active: new Date().toISOString(),
         updated_at: new Date().toISOString()
       };
 
-      // Always persist locally
-      if (typeof window !== "undefined") {
-        localStorage.setItem("nomance_profile", JSON.stringify(profileData));
+      if (isDemoContext(user)) {
+        writeDemoProfile(localStorage, profileData);
+        toast.success("Fictional demo profile saved locally.");
+      } else {
+        const { error } = await supabase.from("profiles").upsert(profileData);
+        if (error) throw error;
+        toast.success("Profile updated successfully!");
       }
-
-      if (isSupabaseConfigured()) {
-        const { error } = await supabase
-          .from("profiles")
-          .upsert(profileData);
-
-        if (error) {
-          console.warn("Supabase upsert warning, retrying with core fields:", error);
-          // Retry with core columns in case new columns are missing
-          await supabase.from("profiles").upsert({
-            id: user.id,
-            full_name: profileData.full_name,
-            username: profileData.username,
-            bio: profileData.bio,
-            intent: profileData.intent,
-            gender: profileData.gender,
-            birth_date: profileData.birth_date,
-            values: profileData.values,
-          });
-        }
-      }
-
-      toast.success("Profile updated successfully!");
-
-      setTimeout(() => {
-        router.push("/profile");
-      }, 500);
-    } catch (error: unknown) {
-      console.warn("Notice: Saved profile locally:", error);
-      toast.success("Profile saved locally!");
-      setTimeout(() => {
-        router.push("/profile");
-      }, 500);
+      router.push("/profile");
+    } catch {
+      toast.error("Profile could not be saved. Please try again.");
     } finally {
       setSaving(false);
     }
@@ -247,21 +229,21 @@ export default function EditProfilePage() {
           </div>
 
         <form onSubmit={handleUpdateProfile} className="space-y-8">
+          {loadFailed && <p role="alert" className="text-destructive">Profile could not be loaded. Reload the page before saving.</p>}
+          {user && isDemoContext(user) && <p className="text-sm text-muted-foreground">Demo mode: use fictional details. Uploads and location access are disabled.</p>}
           <section className="space-y-6">
             <div className="flex items-center gap-2 text-sm font-semibold text-muted-foreground uppercase tracking-wider">
               <ImageIcon className="w-4 h-4" />
               Profile Photos
             </div>
             
-            {user && (
+            {user && !isDemoContext(user) && !loadFailed && (
               <PhotoUpload
                 userId={user.id}
                 initialPhotos={photos}
                 onPhotosChange={(newPhotos) => {
                   setPhotos(newPhotos);
-                  if (newPhotos && newPhotos.length > 0) {
-                    setProfile({ ...profile, avatar_url: newPhotos[0] });
-                  }
+                  setProfile(prev => ({...prev, photos: newPhotos, avatar_url: newPhotos[0] ?? ""}));
                 }}
               />
             )}
@@ -308,9 +290,11 @@ export default function EditProfilePage() {
 
               <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
                 <div className="space-y-2">
-                  <label className="text-sm font-semibold text-foreground">Birth Date</label>
+                  <label htmlFor="edit-birth-date" className="text-sm font-semibold text-foreground">Birth Date (18+)</label>
                   <Input
+                    id="edit-birth-date"
                     type="date"
+                    max={latestAdultBirthDate()}
                     value={profile.birth_date}
                     onChange={(e) => setProfile({...profile, birth_date: e.target.value})}
                     className="rounded-xl border-border focus:ring-primary h-11"
@@ -408,29 +392,29 @@ export default function EditProfilePage() {
           <Card className="rounded-3xl border-border shadow-sm overflow-hidden">
             <CardHeader className="bg-secondary/10 border-b border-border/50">
               <CardTitle className="text-xl">Location</CardTitle>
-              <CardDescription>Share your location for better matches.</CardDescription>
+              <CardDescription>Optional: share a coarse area (0.25-degree grid), not exact GPS. Other profiles may access the coarse area.</CardDescription>
             </CardHeader>
             <CardContent className="pt-6 space-y-4">
-              {profile.location_lat && profile.location_lng ? (
+              {profile.location_lat !== null && profile.location_lng !== null ? (
                 <div className="bg-green-500/10 border border-green-500/20 p-4 rounded-2xl text-sm text-green-700">
-                  ✓ Location: {profile.location_lat.toFixed(4)}, {profile.location_lng.toFixed(4)}
+                  ✓ Approximate area selected
                 </div>
               ) : (
-                <p className="text-sm text-muted-foreground mb-4">No location set. Enable location access for better matches based on proximity.</p>
+                <p className="text-sm text-muted-foreground mb-4">No approximate area set. Sharing is optional.</p>
               )}
 
               <Button
                 type="button"
+                disabled={!user || isDemoContext(user) || loadFailed}
                 onClick={() => {
                   if (navigator.geolocation) {
                     navigator.geolocation.getCurrentPosition(
                       (pos) => {
                         setProfile((prev) => ({
                           ...prev,
-                          location_lat: pos.coords.latitude,
-                          location_lng: pos.coords.longitude,
+                          ...approximateLocation(pos.coords.latitude, pos.coords.longitude),
                         }));
-                        toast.success("Location updated!");
+                        toast.success("Approximate area selected. Save your profile to apply it.");
                       },
                       (err) => {
                         toast.error("Location permission denied");
@@ -443,7 +427,10 @@ export default function EditProfilePage() {
                 variant="outline"
                 className="w-full text-primary border-primary hover:bg-primary/10"
               >
-                📍 {profile.location_lat ? "Update Location" : "Enable Location"}
+                {profile.location_lat !== null ? "Update Approximate Area" : "Share Approximate Area"}
+              </Button>
+              <Button type="button" variant="ghost" disabled={loadFailed} onClick={() => setProfile(prev => ({...prev, location_lat:null, location_lng:null}))}>
+                Clear approximate area
               </Button>
             </CardContent>
           </Card>
@@ -452,7 +439,7 @@ export default function EditProfilePage() {
             <Button 
               type="submit" 
               className="flex-1 h-14 rounded-2xl bg-primary text-primary-foreground font-bold text-lg shadow-lg shadow-primary/20 hover:scale-[1.01] active:scale-[0.99] transition-all"
-              disabled={saving}
+              disabled={saving || loadFailed || !isAdultBirthDate(profile.birth_date)}
             >
               {saving ? <Loader2 className="w-5 h-5 animate-spin mr-2" /> : <Sparkles className="w-5 h-5 mr-2" />}
               Save Profile Changes

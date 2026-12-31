@@ -4,6 +4,7 @@ import type { ProfileRow } from "@/types/models";
 import { useState, useEffect, useRef } from "react";
 import { supabase, isSupabaseConfigured } from "@/lib/supabase";
 import { isDemoContext } from "@/lib/demo-mode";
+import { readDemoProfile, writeDemoProfile } from "@/lib/profile-safety";
 import { getActiveUser, DEMO_USER, minimalProfileFrom, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from "@/components/ui/card";
@@ -66,8 +67,9 @@ export default function CoachPage() {
         setUser(activeUser);
 
         if (isDemoContext(activeUser)) {
-          setProfile(DEMO_USER);
-          setCurrentBio(defaultBio);
+          const draft = readDemoProfile(localStorage, activeUser.id);
+          setProfile({...DEMO_USER, ...draft, id:activeUser.id});
+          setCurrentBio(draft?.bio ?? defaultBio);
           setLoading(false);
           return;
         }
@@ -158,31 +160,21 @@ export default function CoachPage() {
   const applyImprovement = async () => {
     if (!improvedBio || !user) return;
 
-    if (isDemoContext(user)) {
-      setCurrentBio(improvedBio);
-      setProfile((prev) => (prev ? { ...prev, bio: improvedBio } : prev));
-      if (typeof window !== "undefined") {
-        const saved = localStorage.getItem("nomance_profile");
-        const parsed = saved ? JSON.parse(saved) : {};
-        localStorage.setItem("nomance_profile", JSON.stringify({ ...parsed, bio: improvedBio }));
+    try {
+      if (isDemoContext(user)) {
+        const draft = readDemoProfile(localStorage, user.id);
+        writeDemoProfile(localStorage, {...draft, id:user.id, bio:improvedBio});
+        toast.success("Fictional demo bio saved locally.");
+      } else {
+        const { error } = await supabase.from("profiles")
+          .update({ bio: improvedBio }).eq("id", user.id).select("id").single();
+        if (error) throw error;
+        toast.success("Bio updated successfully!");
       }
-      toast.success("Bio updated successfully!");
-      return;
-    }
-
-    const { error } = await supabase
-      .from("profiles")
-      .update({ bio: improvedBio })
-      .eq("id", user.id);
-
-    if (error) {
       setCurrentBio(improvedBio);
-      setProfile((prev) => (prev ? { ...prev, bio: improvedBio } : prev));
-      toast.success("Bio updated locally!");
-    } else {
-      setCurrentBio(improvedBio);
-      setProfile((prev) => (prev ? { ...prev, bio: improvedBio } : prev));
-      toast.success("Bio updated successfully!");
+      setProfile(prev => prev ? {...prev, bio:improvedBio} : prev);
+    } catch {
+      toast.error("Bio could not be saved. Please try again.");
     }
   };
 

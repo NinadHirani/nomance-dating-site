@@ -1,7 +1,8 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { supabase, isSupabaseConfigured } from "@/lib/supabase";
+import { supabase } from "@/lib/supabase";
+import { approximateLocation, isAdultBirthDate, latestAdultBirthDate, writeDemoProfile } from "@/lib/profile-safety";
 import { isDemoContext } from "@/lib/demo-mode";
 import { getActiveUser, type CurrentUser } from "@/lib/auth-helper";
 import { Button } from "@/components/ui/button";
@@ -78,7 +79,13 @@ export default function OnboardingPage() {
       getUser();
     }, [router]);
 
-  const handleNext = () => setStep((s) => Math.min(s + 1, STEPS.length - 1));
+  const handleNext = () => {
+    if (step === 0 && !isAdultBirthDate(formData.birth_date)) {
+      toast.error("Nomance is an adult-only pilot. Enter a valid date of birth.");
+      return;
+    }
+    setStep((s) => Math.min(s + 1, STEPS.length - 1));
+  };
   const handleBack = () => setStep((s) => Math.max(s - 1, 0));
 
   if (loading) {
@@ -99,6 +106,11 @@ export default function OnboardingPage() {
       toast.error("User not authenticated");
       return;
     }
+    if (!isAdultBirthDate(formData.birth_date)) {
+      toast.error("Nomance is an adult-only pilot. Enter a valid date of birth.");
+      setStep(0);
+      return;
+    }
     setLoading(true);
 
     const profileData = {
@@ -109,32 +121,21 @@ export default function OnboardingPage() {
       intent: formData.intent || null,
       bio: formData.bio || null,
       values: formData.selectedValues || [],
-      quality_score: 100,
-      location_lat: formData.location_lat,
-      location_lng: formData.location_lng,
+      ...approximateLocation(formData.location_lat, formData.location_lng),
     };
 
-    if (typeof window !== "undefined") {
-      localStorage.setItem("nomance_profile", JSON.stringify(profileData));
-    }
-
     try {
-      if (!isDemoContext(user)) {
-        const { error } = await supabase
-          .from("profiles")
-          .upsert(profileData);
-
-        if (error) {
-          console.warn("Supabase profile upsert warning:", error);
-        }
+      if (isDemoContext(user)) {
+        writeDemoProfile(localStorage, profileData);
+        toast.success("Fictional demo profile saved locally.");
+      } else {
+        const { error } = await supabase.from("profiles").upsert(profileData);
+        if (error) throw error;
+        toast.success("Profile created successfully!");
       }
-
-      toast.success("Profile created successfully!");
       router.push("/matches");
-    } catch (error: unknown) {
-      console.warn("Saved profile locally:", error);
-      toast.success("Profile created successfully!");
-      router.push("/matches");
+    } catch {
+      toast.error("Profile could not be saved. Please try again.");
     } finally {
       setLoading(false);
     }
@@ -182,13 +183,16 @@ export default function OnboardingPage() {
                   />
                 </div>
                 <div className="space-y-2">
-                  <Label className="text-foreground">Birth Date</Label>
+                  <Label htmlFor="birth-date" className="text-foreground">Birth Date (18+)</Label>
                   <Input 
-                    type="date" 
+                    id="birth-date"
+                    type="date"
+                    max={latestAdultBirthDate()}
                     value={formData.birth_date}
                     onChange={(e) => setFormData({...formData, birth_date: e.target.value})}
                     className="bg-background border-border"
                   />
+                  <p className="text-xs text-muted-foreground">Only adults may complete onboarding. Demo users should enter fictional details.</p>
                 </div>
                 <div className="space-y-2">
                   <Label className="text-foreground">Gender</Label>
@@ -277,9 +281,13 @@ export default function OnboardingPage() {
                       &quot;Remember: Nomance only shows you a few matches per day. Take your time with each one.&quot;
                     </div>
 
-                    {formData.location_lat && formData.location_lng ? (
+                    <p className="text-xs text-muted-foreground">Location is optional. The app stores a coarse area (0.25-degree grid), not exact GPS; other profiles may access the coarse area. You can clear it later.</p>
+                    {!user || isDemoContext(user) ? (
+                      <p className="text-xs text-muted-foreground">Location access is disabled in demo mode.</p>
+                    ) : formData.location_lat !== null && formData.location_lng !== null ? (
                       <div className="bg-green-500/10 border border-green-500/20 p-3 rounded-lg text-sm text-green-700">
-                        ✓ Location enabled for better matches
+                        ✓ Approximate area enabled for better matches
+                        <Button type="button" variant="ghost" onClick={() => setFormData(prev => ({...prev, location_lat:null, location_lng:null}))}>Clear area</Button>
                       </div>
                     ) : (
                       <Button
@@ -289,10 +297,9 @@ export default function OnboardingPage() {
                               (pos) => {
                                 setFormData(prev => ({
                                   ...prev,
-                                  location_lat: pos.coords.latitude,
-                                  location_lng: pos.coords.longitude,
+                                  ...approximateLocation(pos.coords.latitude, pos.coords.longitude),
                                 }));
-                                toast.success("Location captured!");
+                                toast.success("Approximate area selected.");
                               },
                               (err) => {
                                 toast.info("Location permission denied. You can enable it later in your profile.");
@@ -305,7 +312,7 @@ export default function OnboardingPage() {
                         variant="outline"
                         className="w-full text-primary border-primary hover:bg-primary/10"
                       >
-                        📍 Enable Location for Better Matches
+                        Share Approximate Area (Optional)
                       </Button>
                     )}
                   </div>
@@ -322,7 +329,7 @@ export default function OnboardingPage() {
               </Button>
             ) : (
               <Button onClick={handleNext} disabled={
-                (step === 0 && (!formData.full_name || !formData.birth_date || !formData.gender)) ||
+                (step === 0 && (!formData.full_name.trim() || !isAdultBirthDate(formData.birth_date) || !formData.gender)) ||
                 (step === 1 && !formData.intent)
               } className="font-bold">
                 Continue <ArrowRight className="ml-2 h-4 w-4" />
